@@ -1,0 +1,49 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  stirling-pdf:
+    image: stirlingtools/stirling-pdf:${STIRLING_VERSION:-latest}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2048m
+    logging: *default-logging
+    environment:
+      - SECURITY_ENABLELOGIN=true
+      - SECURITY_LOGINMETHOD=normal
+      - SECURITY_INITIALLOGIN_USERNAME=${STIRLING_ADMIN_USER:-admin}
+      - SECURITY_INITIALLOGIN_PASSWORD=${STIRLING_ADMIN_PASS}
+      - SYSTEM_DEFAULTLOCALE=es-ES
+      - METRICS_ENABLED=false
+      - TZ=${TIMEZONE}
+    volumes:
+      - stirling_configs:/configs
+      - stirling_tessdata:/usr/share/tessdata
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/info/status | grep -q UP"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=stirling_net
+      - traefik.http.routers.stirling.rule=Host(`${STIRLING_SUBDOMAIN:-pdf}.${BASE_DOMAIN}`)
+      - traefik.http.routers.stirling.entrypoints=websecure
+      - traefik.http.services.stirling.loadbalancer.server.port=8080
+      - traefik.http.routers.stirling.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
+    networks:
+      - stirling_net

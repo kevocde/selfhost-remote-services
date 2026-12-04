@@ -1,0 +1,6 @@
+http:
+  middlewares:
+    backup-auth:
+      basicAuth:
+        users:
+          - "backup:$2y$05$REPLACE_WITH_BCRYPT_HASH_FROM_MAKE_INIT"

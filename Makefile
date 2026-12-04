@@ -1,0 +1,315 @@
+SHELL := /usr/bin/env bash
+.SHELLFLAGS := -euo pipefail -c
+.DEFAULT_GOAL := help
+
+COMPOSE := docker compose
+DEFAULT_PROJECT := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
+
+.PHONY: help init init-force validate gen-secret \
+        up up-svc down restart restart-svc pull update ps health logs logs-svc stats prune \
+        backup backup-list backup-verify backup-decrypt backup-install-timer restore-db \
+        db-shell db-list valkey-cli valkey-info \
+        mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
+        garage-init garage-status garage-site-create garage-buckets garage-keys \
+        audit vault-unlock vault-lock
+
+help: ## Show available targets grouped by category
+	@awk 'BEGIN {FS = ":.*## "} \
+	  /^### / {printf "\n\033[1m%s\033[0m\n", substr($$0, 5)} \
+	  /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+### Bootstrap & Validation
+
+init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-auth and data dirs
+	@mkdir -p data/mailserver/config data/n8n/files backups
+	@(umask 077; mkdir -p data/traefik/acme && touch data/traefik/acme/acme.json)
+	@chmod 755 backups
+	@if [ ! -f .env ]; then \
+	  HOST_UID="$$(id -u)"; HOST_GID="$$(id -g)"; \
+	  (umask 077; awk -v u="$$HOST_UID" -v g="$$HOST_GID" 'BEGIN{srand()} { \
+	    line=$$0; \
+	    if (line ~ /^PUID=/) { line="PUID=" u; } \
+	    else if (line ~ /^PGID=/) { line="PGID=" g; } \
+	    else if (line ~ /^GARAGE_RPC_SECRET=CHANGE_ME$$/) { \
+	      "openssl rand -hex 32" | getline s; close("openssl rand -hex 32"); \
+	      sub(/CHANGE_ME/, s, line); \
+	    } else if (line ~ /=CHANGE_ME$$/) { \
+	      "openssl rand -hex 24" | getline s; close("openssl rand -hex 24"); \
+	      sub(/CHANGE_ME/, s, line); \
+	    } \
+	    print line; \
+	  }' .env-example > .env); \
+	  echo "Created .env (0600, PUID=$$HOST_UID PGID=$$HOST_GID). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE, SMTP_PASS and BACKUP_AGE_PUBLIC_KEY."; \
+	else \
+	  echo ".env already exists (use 'make init-force' to regenerate)."; \
+	fi
+	@if [ ! -f stacks/mailserver/mailserver.env ]; then \
+	  (umask 077; cp stacks/mailserver/mailserver.env-example stacks/mailserver/mailserver.env); \
+	  echo "Created stacks/mailserver/mailserver.env (0600). Set SSL_DOMAIN and POSTMASTER_ADDRESS."; \
+	fi
+	@if [ ! -f stacks/garage/garage.toml ]; then \
+	  cp stacks/garage/garage.toml-example stacks/garage/garage.toml; \
+	  echo "Created stacks/garage/garage.toml. Set root_domain values to your BASE_DOMAIN."; \
+	fi
+	@if [ ! -f stacks/traefik/dynamic/backup-auth.yml ]; then \
+	  USER_VAL="$$($(call ENV_GET,BACKUP_HTTP_USER))"; \
+	  PASS_VAL="$$($(call ENV_GET,BACKUP_HTTP_PASS))"; \
+	  if command -v htpasswd >/dev/null 2>&1; then \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | htpasswd -niB "$$USER_VAL")"; \
+	  elif docker info >/dev/null 2>&1; then \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | docker run --rm -i httpd:2.4-alpine htpasswd -niB "$$USER_VAL")"; \
+	  else \
+	    echo "WARN: Install apache2-utils (htpasswd) or start Docker, then re-run 'make init' to generate backup-auth.yml."; \
+	    exit 0; \
+	  fi; \
+	  (umask 077; printf 'http:\n  middlewares:\n    backup-auth:\n      basicAuth:\n        users:\n          - "%s"\n' "$$ENTRY" > stacks/traefik/dynamic/backup-auth.yml); \
+	  echo "Created stacks/traefik/dynamic/backup-auth.yml (0600, bcrypt)."; \
+	fi
+
+init-force: ## Regenerate .env and backup-auth.yml after confirmation
+	@read -r -p "Overwrite .env and backup-auth.yml with new secrets? [y/N] " ans; \
+	[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || exit 1; \
+	rm -f .env stacks/traefik/dynamic/backup-auth.yml
+	@$(MAKE) init
+
+validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and placeholders
+	@for f in .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json; do \
+	  test -f "$$f" || { echo "ERROR: $$f missing. Run 'make init'."; exit 1; }; \
+	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
+	done
+	@test -f stacks/garage/garage.toml || { echo "ERROR: stacks/garage/garage.toml missing."; exit 1; }
+	@! grep -Eq 'CHANGE_ME|FILL_ME|example\.com' .env || { echo "ERROR: Unresolved placeholders in .env."; exit 1; }
+	@! grep -Eq 'example\.com' stacks/mailserver/mailserver.env || { echo "ERROR: Replace example.com in stacks/mailserver/mailserver.env."; exit 1; }
+	@! grep -Eq 'example\.com' stacks/garage/garage.toml || { echo "ERROR: Replace example.com in stacks/garage/garage.toml."; exit 1; }
+	@$(COMPOSE) config --quiet
+	@python3 -c 'import tomllib; tomllib.load(open("stacks/garage/garage.toml", "rb"))'
+	@sh -n stacks/database/init-db.sh
+	@echo "All validations passed."
+
+gen-secret: ## Generate a 32-byte random hex secret
+	@openssl rand -hex 32
+
+### Lifecycle
+
+up: ## Start all stacks in detached mode
+	@$(COMPOSE) up -d --remove-orphans
+
+up-svc: ## Start or recreate a single service (SVC=name)
+	@test -n "$(SVC)" || { echo "Usage: make up-svc SVC=<service>"; exit 1; }
+	@$(COMPOSE) up -d --no-deps "$(SVC)"
+
+down: ## Stop all containers while preserving volumes
+	@$(COMPOSE) down
+
+restart: ## Restart all services
+	@$(COMPOSE) restart
+
+restart-svc: ## Restart a single service (SVC=name)
+	@test -n "$(SVC)" || { echo "Usage: make restart-svc SVC=<service>"; exit 1; }
+	@$(COMPOSE) restart "$(SVC)"
+
+pull: ## Pull latest pinned images
+	@$(COMPOSE) pull
+
+update: ## Safe update: backup -> pull -> up -> health
+	@$(MAKE) backup
+	@$(MAKE) pull
+	@$(MAKE) up
+	@$(MAKE) health
+
+ps: ## List container status
+	@$(COMPOSE) ps
+
+health: ## Show healthcheck status for all containers
+	@ENV_PROJ="$$( [ -f .env ] && $(call ENV_GET,COMPOSE_PROJECT_NAME) || true )"; \
+	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
+	docker ps --filter "label=com.docker.compose.project=$$PROJ" \
+	  --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
+
+logs: ## Follow logs for all services
+	@$(COMPOSE) logs -f --tail=100
+
+logs-svc: ## Follow logs for a single service (SVC=name)
+	@test -n "$(SVC)" || { echo "Usage: make logs-svc SVC=<service>"; exit 1; }
+	@$(COMPOSE) logs -f --tail=100 "$(SVC)"
+
+stats: ## Show CPU, memory and network usage snapshot
+	@docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}"
+
+prune: ## Remove unused images and build cache (preserves all volumes)
+	@docker image prune -f
+	@docker builder prune -f
+
+### Backups & Restore
+
+backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and SHA-256
+	@command -v age >/dev/null 2>&1 || { echo "ERROR: 'age' not installed (sudo apt install -y age)."; exit 1; }
+	@AGE_PUB="$$($(call ENV_GET,BACKUP_AGE_PUBLIC_KEY))"; \
+	PG_USER="$$($(call ENV_GET,POSTGRES_USER))"; \
+	N8N_DB="$$($(call ENV_GET,N8N_DB))"; \
+	EVO_DB="$$($(call ENV_GET,EVOLUTION_DB))"; \
+	DOC_DB="$$($(call ENV_GET,DOCMOST_DB))"; \
+	RET="$$($(call ENV_GET,BACKUP_RETENTION_DAYS))"; RET="$${RET:-7}"; \
+	ENV_PROJ="$$($(call ENV_GET,COMPOSE_PROJECT_NAME))"; \
+	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
+	UID_G="$$(id -u):$$(id -g)"; \
+	test -n "$$AGE_PUB" && [[ "$$AGE_PUB" == age1* ]] || { echo "ERROR: Set valid BACKUP_AGE_PUBLIC_KEY=age1... in .env"; exit 1; }; \
+	TS="$$(date +%Y%m%d-%H%M%S)"; \
+	TMP="$$(mktemp -d)"; chmod 700 "$$TMP"; trap 'rm -rf "$$TMP"' EXIT; \
+	mkdir -p "$$TMP/critical/db" "$$TMP/critical/vault" "$$TMP/critical/config" backups; \
+	$(COMPOSE) exec -T db pg_dumpall -U "$$PG_USER" --clean --if-exists > "$$TMP/critical/db/all.sql"; \
+	for d in "$$N8N_DB" "$$EVO_DB" "$$DOC_DB"; do \
+	  $(COMPOSE) exec -T db pg_dump -U "$$PG_USER" -Fc "$$d" > "$$TMP/critical/db/$${d}.dump"; \
+	done; \
+	docker run --rm -v "$${PROJ}_vault_data:/data" -v "$$TMP/critical/vault:/out" alpine:3.21 \
+	  sh -ec 'apk add -q sqlite && sqlite3 /data/db.sqlite3 ".backup /out/db.sqlite3" && for p in /data/rsa_key* /data/attachments /data/sends; do if [ -e "$$p" ]; then cp -a "$$p" /out/; fi; done && chown -R '"$$UID_G"' /out'; \
+	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
+	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml stacks/traefik/dynamic/backup-auth.yml "$$TMP/critical/config/" 2>/dev/null || true; \
+	[ -f data/traefik/acme/acme.json ] && cp -a data/traefik/acme/acme.json "$$TMP/critical/config/acme.json"; \
+	[ -d data/mailserver/config ] && cp -a data/mailserver/config "$$TMP/critical/config/mailserver-config"; \
+	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$$TMP/critical:/out" alpine:3.21 \
+	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && chown '"$$UID_G"' /out/stirling_configs.tar.gz'; \
+	tar -czf - -C "$$TMP/critical" . | age -r "$$AGE_PUB" -o "backups/vps-critical-$${TS}.tar.gz.age"; \
+	docker exec garage /garage meta snapshot >/dev/null 2>&1 || true; \
+	docker run --rm \
+	  -v "$${PROJ}_mail_data:/v/mail_data:ro" \
+	  -v "$${PROJ}_mail_state:/v/mail_state:ro" \
+	  -v "$${PROJ}_docmost_data:/v/docmost_data:ro" \
+	  -v "$${PROJ}_garage_meta:/v/garage_meta:ro" \
+	  -v "$${PROJ}_garage_data:/v/garage_data:ro" \
+	  -v "$${PROJ}_evolution_data:/v/evolution_data:ro" \
+	  -v "$${PROJ}_n8n_data:/v/n8n_data:ro" \
+	  -v "$(CURDIR)/data/n8n/files:/v/n8n_files:ro" \
+	  alpine:3.21 tar -czf - -C /v . | age -r "$$AGE_PUB" -o "backups/vps-blobs-$${TS}.tar.gz.age"; \
+	chmod 644 "backups/vps-critical-$${TS}.tar.gz.age" "backups/vps-blobs-$${TS}.tar.gz.age"; \
+	ln -sfn "vps-critical-$${TS}.tar.gz.age" backups/latest-critical.tar.gz.age; \
+	ln -sfn "vps-blobs-$${TS}.tar.gz.age" backups/latest-blobs.tar.gz.age; \
+	(cd backups && sha256sum latest-critical.tar.gz.age latest-blobs.tar.gz.age > latest.sha256 && chmod 644 latest.sha256); \
+	find backups -maxdepth 1 -name 'vps-*.tar.gz.age' -mtime +"$$RET" -delete; \
+	echo "Backup completed: backups/vps-{critical,blobs}-$${TS}.tar.gz.age"
+
+backup-list: ## List encrypted backups and sizes
+	@ls -lh backups/ 2>/dev/null || echo "No backups found."
+
+backup-verify: ## Verify SHA-256 integrity of latest backups
+	@(cd backups && sha256sum -c latest.sha256)
+
+backup-decrypt: ## Decrypt archive into private restore-tmp/ (FILE=backups/file.tar.gz.age KEY=/path/key.txt)
+	@test -n "$(FILE)" && [[ "$(FILE)" == *.age ]] && test -f "$(FILE)" || { echo "Usage: make backup-decrypt FILE=<path.tar.gz.age> KEY=<age-secret-key-file>"; exit 1; }
+	@test -n "$(KEY)" && test -f "$(KEY)" || { echo "ERROR: Provide KEY=<age-secret-key-file>"; exit 1; }
+	@(umask 077; mkdir -p restore-tmp; chmod 700 restore-tmp; \
+	  OUT="restore-tmp/$$(basename "$(FILE:.age=)")"; \
+	  age -d -i "$(KEY)" -o "$$OUT" "$(FILE)"; \
+	  echo "Decrypted safely outside webroot to $$OUT (0600)")
+
+backup-install-timer: ## Install daily 03:30 AM systemd timer running as repo owner (run with sudo)
+	@OWNER="$$(stat -c '%U' "$(CURDIR)")"; GROUP="$$(stat -c '%G' "$(CURDIR)")"; \
+	printf '[Unit]\nDescription=VPS Encrypted Backup\nAfter=docker.service\n\n[Service]\nType=oneshot\nUser=%s\nGroup=%s\nWorkingDirectory=%s\nExecStart=/usr/bin/make backup\n' "$$OWNER" "$$GROUP" "$(CURDIR)" > /etc/systemd/system/vps-backup.service; \
+	printf '[Unit]\nDescription=Run VPS Encrypted Backup Daily\n\n[Timer]\nOnCalendar=*-*-* 03:30:00\nRandomizedDelaySec=15m\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/vps-backup.timer; \
+	systemctl daemon-reload && systemctl enable --now vps-backup.timer; \
+	systemctl list-timers vps-backup.timer --no-pager
+
+restore-db: ## Restore a PostgreSQL SQL or custom dump (FILE=path, optional DB=name)
+	@test -n "$(FILE)" && test -f "$(FILE)" || { echo "Usage: make restore-db FILE=<all.sql|db.dump> [DB=name]"; exit 1; }
+	@PG_USER="$$($(call ENV_GET,POSTGRES_USER))"; \
+	read -r -p "Restore $(FILE) into Postgres? Stop n8n/evolution/docmost first. [y/N] " ans; \
+	[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || exit 1; \
+	if [[ "$(FILE)" == *.dump ]]; then \
+	  test -n "$(DB)" || { echo "Specify DB=<dbname> for .dump files"; exit 1; }; \
+	  $(COMPOSE) exec -T db pg_restore -U "$$PG_USER" -d "$(DB)" --clean --if-exists --exit-on-error < "$(FILE)"; \
+	else \
+	  $(COMPOSE) exec -T db psql -v ON_ERROR_STOP=1 -U "$$PG_USER" -d postgres < "$(FILE)"; \
+	fi
+
+### Database & Valkey
+
+db-shell: ## Open psql shell inside PostgreSQL
+	@PG_USER="$$($(call ENV_GET,POSTGRES_USER))"; $(COMPOSE) exec db psql -U "$$PG_USER" -d postgres
+
+db-list: ## List PostgreSQL databases, owners and disk sizes
+	@PG_USER="$$($(call ENV_GET,POSTGRES_USER))"; \
+	$(COMPOSE) exec -T db psql -U "$$PG_USER" -d postgres -c \
+	  "SELECT d.datname AS database, pg_get_userbyid(d.datdba) AS owner, pg_size_pretty(pg_database_size(d.datname)) AS size FROM pg_database d WHERE NOT d.datistemplate ORDER BY d.datname;"
+
+valkey-cli: ## Open authenticated Valkey CLI
+	@$(COMPOSE) exec valkey valkey-cli
+
+valkey-info: ## Show Valkey memory, persistence and keyspace stats
+	@$(COMPOSE) exec -T valkey valkey-cli info memory persistence keyspace
+
+### Mailserver
+
+mail-add: ## Add mailbox interactively without exposing password in ps (EMAIL=user@domain)
+	@test -n "$(EMAIL)" || { echo "Usage: make mail-add EMAIL=<email>"; exit 1; }
+	@docker exec -it mailserver setup email add "$(EMAIL)"
+
+mail-del: ## Delete mailbox (EMAIL=user@domain)
+	@test -n "$(EMAIL)" || { echo "Usage: make mail-del EMAIL=<email>"; exit 1; }
+	@read -r -p "Delete mailbox $(EMAIL)? [y/N] " ans; \
+	[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || exit 1; \
+	docker exec mailserver setup email del "$(EMAIL)"
+
+mail-list: ## List mail accounts and aliases
+	@docker exec mailserver setup email list
+	@docker exec mailserver setup alias list
+
+mail-alias: ## Add mail alias (FROM=alias@domain TO=target@domain)
+	@test -n "$(FROM)" && test -n "$(TO)" || { echo "Usage: make mail-alias FROM=<alias> TO=<target>"; exit 1; }
+	@docker exec mailserver setup alias add "$(FROM)" "$(TO)"
+
+mail-dkim: ## Generate DKIM keys (Rspamd) and print DNS TXT record
+	@docker exec mailserver setup config dkim
+	@find data/mailserver/config -name '*.txt' -exec sh -c 'echo "=== $$1 ==="; cat "$$1"' _ {} \;
+
+mail-logs: ## Show recent mailserver logs
+	@$(COMPOSE) logs --tail=100 mailserver
+
+### Garage S3 & Static Sites
+
+garage-init: ## Initialize single-node Garage layout (CAPACITY=20G)
+	@CAP="$(or $(CAPACITY),20G)"; \
+	NODE_ID="$$(docker exec garage /garage status | awk '/^[0-9a-f]{16}/{print $$1; exit}')"; \
+	test -n "$$NODE_ID" || { echo "ERROR: Could not read Garage Node ID"; exit 1; }; \
+	docker exec garage /garage layout assign -z dc1 -c "$$CAP" "$$NODE_ID"; \
+	docker exec garage /garage layout apply --version 1; \
+	docker exec garage /garage status
+
+garage-status: ## Show Garage cluster status
+	@docker exec garage /garage status
+
+garage-site-create: ## Create static website bucket and R/W access key (SITE=name)
+	@test -n "$(SITE)" || { echo "Usage: make garage-site-create SITE=<name>"; exit 1; }
+	@DOM="$$($(call ENV_GET,BASE_DOMAIN))"; \
+	docker exec garage /garage bucket create "$(SITE)"; \
+	docker exec garage /garage bucket website --allow "$(SITE)"; \
+	docker exec garage /garage key create "$(SITE)-deploy"; \
+	docker exec garage /garage bucket allow --read --write --owner "$(SITE)" --key "$(SITE)-deploy"; \
+	echo "Deploy with: aws --endpoint-url https://s3.$${DOM} s3 sync ./dist s3://$(SITE)/"
+
+garage-buckets: ## List Garage S3 buckets
+	@docker exec garage /garage bucket list
+
+garage-keys: ## List Garage access keys
+	@docker exec garage /garage key list
+
+### Security & Audit
+
+vault-unlock: ## Temporarily enable Vaultwarden signups to register your account
+	@grep -q '^VAULT_SIGNUPS_ALLOWED=' .env || { echo "ERROR: VAULT_SIGNUPS_ALLOWED missing in .env"; exit 1; }
+	@sed -i 's/^VAULT_SIGNUPS_ALLOWED=.*/VAULT_SIGNUPS_ALLOWED=true/' .env && chmod 600 .env
+	@$(COMPOSE) up -d --no-deps vault
+	@echo "Vaultwarden signups ENABLED. Register your account, enable 2FA, then run 'make vault-lock'."
+
+vault-lock: ## Disable Vaultwarden signups for normal operation
+	@grep -q '^VAULT_SIGNUPS_ALLOWED=' .env || { echo "ERROR: VAULT_SIGNUPS_ALLOWED missing in .env"; exit 1; }
+	@sed -i 's/^VAULT_SIGNUPS_ALLOWED=.*/VAULT_SIGNUPS_ALLOWED=false/' .env && chmod 600 .env
+	@$(COMPOSE) up -d --no-deps vault
+	@echo "Vaultwarden signups DISABLED."
+
+audit: ## Quick security and health audit of the VPS deployment
+	@echo "=== File Permissions ===" && stat -c '%a %n' .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json 2>/dev/null || true
+	@echo "=== Vaultwarden Signups ===" && grep '^VAULT_SIGNUPS_ALLOWED=' .env || true
+	@echo "=== Listening Host Ports ===" && ss -tlnp 2>/dev/null | head -n 30 || true
+	@echo "=== Container Health ===" && $(MAKE) --no-print-directory health
+	@echo "=== Disk Usage ===" && df -h /
