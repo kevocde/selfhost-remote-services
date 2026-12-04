@@ -2,11 +2,9 @@ SHELL := /usr/bin/env bash
 .SHELLFLAGS := -euo pipefail -c
 .DEFAULT_GOAL := help
 
--include .env
-export
-
 COMPOSE := docker compose
-PROJECT_NAME := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+DEFAULT_PROJECT := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
 
 .PHONY: help init init-force validate gen-secret \
         up up-svc down restart restart-svc pull update ps health logs logs-svc stats prune \
@@ -23,11 +21,11 @@ help: ## Show available targets grouped by category
 
 ### Bootstrap & Validation
 
-init: ## Generate .env with strong random secrets, mailserver.env, backup-auth and data dirs
+init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-auth and data dirs
 	@mkdir -p data/mailserver/config data/n8n/files backups
 	@chmod 755 backups
 	@if [ ! -f .env ]; then \
-	  awk 'BEGIN{srand()} { \
+	  (umask 077; awk 'BEGIN{srand()} { \
 	    line=$$0; \
 	    if (line ~ /^GARAGE_RPC_SECRET=CHANGE_ME$$/) { \
 	      "openssl rand -hex 32" | getline s; close("openssl rand -hex 32"); \
@@ -37,29 +35,32 @@ init: ## Generate .env with strong random secrets, mailserver.env, backup-auth a
 	      sub(/CHANGE_ME/, s, line); \
 	    } \
 	    print line; \
-	  }' .env-example > .env; \
-	  chmod 600 .env; \
-	  echo "Created .env with random secrets (chmod 600). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE and SMTP_PASS."; \
+	  }' .env-example > .env); \
+	  echo "Created .env (0600). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE, SMTP_PASS and BACKUP_AGE_PUBLIC_KEY."; \
 	else \
 	  echo ".env already exists (use 'make init-force' to regenerate)."; \
 	fi
 	@if [ ! -f stacks/mailserver/mailserver.env ]; then \
-	  cp stacks/mailserver/mailserver.env-example stacks/mailserver/mailserver.env; \
-	  chmod 600 stacks/mailserver/mailserver.env; \
-	  echo "Created stacks/mailserver/mailserver.env. Set SSL_DOMAIN and POSTMASTER_ADDRESS."; \
+	  (umask 077; cp stacks/mailserver/mailserver.env-example stacks/mailserver/mailserver.env); \
+	  echo "Created stacks/mailserver/mailserver.env (0600). Set SSL_DOMAIN and POSTMASTER_ADDRESS."; \
+	fi
+	@if [ ! -f stacks/garage/garage.toml ]; then \
+	  cp stacks/garage/garage.toml-example stacks/garage/garage.toml; \
+	  echo "Created stacks/garage/garage.toml. Set root_domain values to your BASE_DOMAIN."; \
 	fi
 	@if [ ! -f stacks/traefik/dynamic/backup-auth.yml ]; then \
-	  USER_VAL="$$(awk -F= '/^BACKUP_HTTP_USER=/{sub(/^[^=]*=/,""); print; exit}' .env)"; \
-	  PASS_VAL="$$(awk -F= '/^BACKUP_HTTP_PASS=/{sub(/^[^=]*=/,""); print; exit}' .env)"; \
+	  USER_VAL="$$($(call ENV_GET,BACKUP_HTTP_USER))"; \
+	  PASS_VAL="$$($(call ENV_GET,BACKUP_HTTP_PASS))"; \
 	  if command -v htpasswd >/dev/null 2>&1; then \
-	    ENTRY="$$(htpasswd -nbB "$$USER_VAL" "$$PASS_VAL")"; \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | htpasswd -niB "$$USER_VAL")"; \
+	  elif docker info >/dev/null 2>&1; then \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | docker run --rm -i httpd:2.4-alpine htpasswd -niB "$$USER_VAL")"; \
 	  else \
-	    HASH="$$(openssl passwd -apr1 "$$PASS_VAL")"; \
-	    ENTRY="$${USER_VAL}:$${HASH}"; \
+	    echo "WARN: Install apache2-utils (htpasswd) or start Docker, then re-run 'make init' to generate backup-auth.yml."; \
+	    exit 0; \
 	  fi; \
-	  printf 'http:\n  middlewares:\n    backup-auth:\n      basicAuth:\n        users:\n          - "%s"\n' "$$ENTRY" > stacks/traefik/dynamic/backup-auth.yml; \
-	  chmod 600 stacks/traefik/dynamic/backup-auth.yml; \
-	  echo "Created stacks/traefik/dynamic/backup-auth.yml (chmod 600)."; \
+	  (umask 077; printf 'http:\n  middlewares:\n    backup-auth:\n      basicAuth:\n        users:\n          - "%s"\n' "$$ENTRY" > stacks/traefik/dynamic/backup-auth.yml); \
+	  echo "Created stacks/traefik/dynamic/backup-auth.yml (0600, bcrypt)."; \
 	fi
 
 init-force: ## Regenerate .env and backup-auth.yml after confirmation
@@ -69,12 +70,14 @@ init-force: ## Regenerate .env and backup-auth.yml after confirmation
 	@$(MAKE) init
 
 validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and placeholders
-	@test -f .env || { echo "ERROR: .env missing. Run 'make init'."; exit 1; }
-	@test -f stacks/mailserver/mailserver.env || { echo "ERROR: stacks/mailserver/mailserver.env missing."; exit 1; }
-	@test -f stacks/traefik/dynamic/backup-auth.yml || { echo "ERROR: stacks/traefik/dynamic/backup-auth.yml missing."; exit 1; }
-	@PERM="$$(stat -c '%a' .env)"; [ "$$PERM" = "600" ] || { echo "ERROR: .env mode is $$PERM (expected 600)."; exit 1; }
+	@for f in .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml; do \
+	  test -f "$$f" || { echo "ERROR: $$f missing. Run 'make init'."; exit 1; }; \
+	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
+	done
+	@test -f stacks/garage/garage.toml || { echo "ERROR: stacks/garage/garage.toml missing."; exit 1; }
 	@! grep -Eq 'CHANGE_ME|FILL_ME|example\.com' .env || { echo "ERROR: Unresolved placeholders in .env."; exit 1; }
 	@! grep -Eq 'example\.com' stacks/mailserver/mailserver.env || { echo "ERROR: Replace example.com in stacks/mailserver/mailserver.env."; exit 1; }
+	@! grep -Eq 'example\.com' stacks/garage/garage.toml || { echo "ERROR: Replace example.com in stacks/garage/garage.toml."; exit 1; }
 	@$(COMPOSE) config --quiet
 	@python3 -c 'import tomllib; tomllib.load(open("stacks/garage/garage.toml", "rb"))'
 	@sh -n stacks/database/init-db.sh
@@ -90,7 +93,7 @@ up: ## Start all stacks in detached mode
 
 up-svc: ## Start or recreate a single service (SVC=name)
 	@test -n "$(SVC)" || { echo "Usage: make up-svc SVC=<service>"; exit 1; }
-	@$(COMPOSE) up -d --no-deps $(SVC)
+	@$(COMPOSE) up -d --no-deps "$(SVC)"
 
 down: ## Stop all containers while preserving volumes
 	@$(COMPOSE) down
@@ -100,7 +103,7 @@ restart: ## Restart all services
 
 restart-svc: ## Restart a single service (SVC=name)
 	@test -n "$(SVC)" || { echo "Usage: make restart-svc SVC=<service>"; exit 1; }
-	@$(COMPOSE) restart $(SVC)
+	@$(COMPOSE) restart "$(SVC)"
 
 pull: ## Pull latest pinned images
 	@$(COMPOSE) pull
@@ -115,7 +118,8 @@ ps: ## List container status
 	@$(COMPOSE) ps
 
 health: ## Show healthcheck status for all containers
-	@docker ps --filter "label=com.docker.compose.project=$(PROJECT_NAME)" \
+	@PROJ="$${COMPOSE_PROJECT_NAME:-$(DEFAULT_PROJECT)}"; \
+	docker ps --filter "label=com.docker.compose.project=$$PROJ" \
 	  --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
 
 logs: ## Follow logs for all services
@@ -123,7 +127,7 @@ logs: ## Follow logs for all services
 
 logs-svc: ## Follow logs for a single service (SVC=name)
 	@test -n "$(SVC)" || { echo "Usage: make logs-svc SVC=<service>"; exit 1; }
-	@$(COMPOSE) logs -f --tail=100 $(SVC)
+	@$(COMPOSE) logs -f --tail=100 "$(SVC)"
 
 stats: ## Show CPU, memory and network usage snapshot
 	@docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}"

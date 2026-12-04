@@ -1,12 +1,21 @@
 **/.env
 stacks/mailserver/mailserver.env
+stacks/garage/garage.toml
 stacks/traefik/dynamic/backup-auth.yml
 !**/*-example
 !**/*.example
 
 data/
 backups/
+restore-tmp/
 
 *.key
 *.pem
+*.enc
+*.age
+*.dump
+*.sql
+*.sqlite3
+*.tar.gz
+.netrc
 acme.json
