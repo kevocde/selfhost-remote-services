@@ -1,4 +1,12 @@
-.env
-!.*-example
-# docker-mailserver mail data / state
-docker/mailserver/docker-data/
+**/.env
+stacks/mailserver/mailserver.env
+stacks/traefik/dynamic/backup-auth.yml
+!**/*-example
+!**/*.example
+
+data/
+backups/
+
+*.key
+*.pem
+acme.json
