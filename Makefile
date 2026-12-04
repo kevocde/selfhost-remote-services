@@ -74,7 +74,7 @@ init-force: ## Regenerate .env and backup-auth.yml after confirmation
 	@$(MAKE) init
 
 validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and placeholders
-	@for f in .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml; do \
+	@for f in .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json; do \
 	  test -f "$$f" || { echo "ERROR: $$f missing. Run 'make init'."; exit 1; }; \
 	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
 	done

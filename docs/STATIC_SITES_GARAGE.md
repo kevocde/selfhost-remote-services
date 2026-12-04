@@ -2,7 +2,9 @@
 
 Garage (`dxflrs/garage:v2.6.0`) replaces AWS S3 and static website hosting using ~50 MB RAM.
 
-## 1. Initialize Single-Node Cluster
+## 1. Configure `garage.toml` & Initialize Cluster
+
+After running `make init`, replace `example.com` in `stacks/garage/garage.toml` (`[s3_api].root_domain` and `[s3_web].root_domain`) with your `BASE_DOMAIN`, start the stack (`make up`), and initialize the single-node layout:
 
 ```bash
 make garage-init CAPACITY=20G

@@ -65,8 +65,9 @@ Setting `"userland-proxy": false` preserves real client Tailscale source IPs ins
 
 ## 4. Automatic OS Security Patches
 
+Enable automatic security updates (`unattended-upgrades` was installed in step 1):
+
 ```bash
-sudo apt update && sudo apt install -y unattended-upgrades
 sudo dpkg-reconfigure -plow unattended-upgrades
 ```
 
