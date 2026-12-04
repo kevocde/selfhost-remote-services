@@ -2,15 +2,21 @@
 
 Apply these host-level controls on the fresh VPS alongside the Docker stack.
 
-## 1. Tailscale Split DNS (Admin Endpoints)
+## 1. Host Prerequisites & Tailscale Split DNS
 
-Point the following DNS records to your VPS **Tailscale IP (`100.x.y.z`)** (either via Tailscale Split DNS or direct A records):
+Install host tools required by the `Makefile`:
+
+```bash
+sudo apt update && sudo apt install -y age apache2-utils unattended-upgrades
+```
+
+Point private admin DNS records to your VPS **Tailscale IP (`100.x.y.z`)** (via Tailscale Split DNS or direct A records):
 
 - `traefik.<BASE_DOMAIN>` -> `100.x.y.z`
 - `garage-admin.<BASE_DOMAIN>` -> `100.x.y.z`
 - `backups.<BASE_DOMAIN>` -> `100.x.y.z`
 
-Requests from the public Internet receive `403 Forbidden` via `tailscale-only@file`.
+> Note: Let's Encrypt `tlschallenge` (ALPN-01) cannot reach RFC 6598 Tailscale IPs (`100.64.0.0/10`) from the public Internet. For trusted HTTPS certificates on Split-DNS hostnames, configure a DNS-01 challenge in Traefik (e.g. Cloudflare `dnschallenge.provider=cloudflare`), and narrow `tailscale-only` `sourceRange` in `stacks/traefik/dynamic/middlewares.yml` to your explicit Tailscale admin IPs.
 
 ## 2. SSH & Firewall (UFW + Docker Bypass Protection)
 
@@ -46,6 +52,7 @@ Because Docker writes directly to `iptables`, install [`ufw-docker`](https://git
 {
   "live-restore": true,
   "no-new-privileges": true,
+  "userland-proxy": false,
   "log-driver": "json-file",
   "log-opts": {
     "max-size": "10m",
@@ -53,6 +60,8 @@ Because Docker writes directly to `iptables`, install [`ufw-docker`](https://git
   }
 }
 ```
+
+Setting `"userland-proxy": false` preserves real client Tailscale source IPs inside Traefik instead of masking them with the Docker bridge gateway IP.
 
 ## 4. Automatic OS Security Patches
 

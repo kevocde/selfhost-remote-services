@@ -9,8 +9,8 @@ Full self-hosted mail server (SMTP + IMAPS 993 + Rspamd) managed through the roo
 3. Start the stack (`make up`), create mailboxes and generate DKIM:
 
 ```bash
-make mail-add EMAIL=no-reply@<domain> PASS=<strong-password>
-make mail-add EMAIL=you@<domain> PASS=<strong-password>
+make mail-add EMAIL=no-reply@<domain>
+make mail-add EMAIL=you@<domain>
 make mail-dkim
 ```
 
