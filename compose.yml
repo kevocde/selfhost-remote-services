@@ -1,72 +1,9 @@
+include:
+  - ./stacks/traefik/compose.yml
+  - ./stacks/database/compose.yml
+  - ./stacks/mailserver/compose.yml
+
 services:
-  traefik:
-    image: traefik
-    restart: always
-    command:
-      - "--api.insecure=true"
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--entrypoints.web.address=:80"
-      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
-      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
-      - "--entrypoints.websecure.address=:443"
-      - "--certificatesresolvers.mytlschallenge.acme.tlschallenge=true"
-      - "--certificatesresolvers.mytlschallenge.acme.email=${SSL_EMAIL}"
-      - "--certificatesresolvers.mytlschallenge.acme.storage=/letsencrypt/acme.json"
-    ports:
-      - "443:443"
-    volumes:
-      - traefik:/letsencrypt
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-
-  mailcert:
-    image: traefik/whoami
-    restart: always
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.mailcert.rule=Host(`mail.${BASE_DOMAIN}`)
-      - traefik.http.routers.mailcert.tls=true
-      - traefik.http.routers.mailcert.entrypoints=web,websecure
-      - traefik.http.routers.mailcert.tls.certresolver=mytlschallenge
-      - traefik.http.services.mailcert.loadbalancer.server.port=80
-
-  mailserver:
-    image: ghcr.io/docker-mailserver/docker-mailserver:latest
-    container_name: mailserver
-    hostname: mail.${BASE_DOMAIN}
-    env_file:
-      - ./services/mailserver-config/mailserver.env
-    depends_on:
-      - traefik
-    ports:
-      - "25:25"
-      - "465:465"
-      - "587:587"
-    volumes:
-      - ./docker/mailserver/docker-data/dms/mail-data/:/var/mail/
-      - ./docker/mailserver/docker-data/dms/mail-state/:/var/mail-state/
-      - ./docker/mailserver/docker-data/dms/mail-logs/:/var/log/mail/
-      - ./docker/mailserver/docker-data/dms/config/:/tmp/docker-mailserver/
-      - /etc/localtime:/etc/localtime:ro
-      - traefik:/etc/letsencrypt
-    restart: always
-    stop_grace_period: 1m
-    cap_add:
-      - NET_ADMIN
-
-  db:
-    image: postgres:17
-    restart: always
-    environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASS}
-      - POSTGRES_DB=${N8N_DB}
-    volumes:
-      - db:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7
-    restart: always
 
   n8n:
     image: docker.n8n.io/n8nio/n8n
