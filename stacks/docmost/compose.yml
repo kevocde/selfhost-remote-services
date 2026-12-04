@@ -1,0 +1,55 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  docmost:
+    image: docmost/docmost:${DOCMOST_VERSION:-0.98.1}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    logging: *default-logging
+    depends_on:
+      db:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      APP_URL: "https://${DOCMOST_SUBDOMAIN:-docs}.${BASE_DOMAIN}"
+      APP_SECRET: "${DOCMOST_APP_SECRET}"
+      DATABASE_URL: "postgresql://${DOCMOST_DB_USER}:${DOCMOST_DB_PASS}@db:5432/${DOCMOST_DB}?schema=public"
+      REDIS_URL: "redis://:${VALKEY_PASSWORD}@valkey:6379/1"
+      STORAGE_DRIVER: "local"
+      FILE_UPLOAD_SIZE_LIMIT: "50mb"
+      DISABLE_TELEMETRY: "true"
+      MAIL_DRIVER: "smtp"
+      SMTP_HOST: "mail.${BASE_DOMAIN}"
+      SMTP_PORT: "587"
+      SMTP_SECURE: "false"
+      SMTP_USERNAME: "${SMTP_USER}"
+      SMTP_PASSWORD: "${SMTP_PASS}"
+      MAIL_FROM_ADDRESS: "${SMTP_USER}"
+      MAIL_FROM_NAME: "Docmost"
+    volumes:
+      - docmost_data:/app/data/storage
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.docmost.rule=Host(`${DOCMOST_SUBDOMAIN:-docs}.${BASE_DOMAIN}`)
+      - traefik.http.routers.docmost.entrypoints=websecure
+      - traefik.http.services.docmost.loadbalancer.server.port=3000
+      - traefik.http.routers.docmost.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
+    networks:
+      - proxy
+      - core_backend
+      - mail_net
