@@ -31,7 +31,9 @@ services:
     hostname: mail.${BASE_DOMAIN}
     restart: unless-stopped
     stop_grace_period: 1m
-    # Postfix postdrop requires SGID privilege elevation; do not set no-new-privileges
+    # Postfix postdrop requires SGID privilege elevation even when daemon.json sets global no-new-privileges
+    security_opt:
+      - no-new-privileges:false
     cap_drop:
       - ALL
     cap_add:
@@ -67,7 +69,7 @@ services:
       - mail_logs:/var/log/mail/
       - ../../data/mailserver/config/:/tmp/docker-mailserver/
       - /etc/localtime:/etc/localtime:ro
-      - traefik_acme:/etc/letsencrypt:ro
+      - ../../data/traefik/acme:/etc/letsencrypt:ro
     networks:
       mail_net:
         aliases:

@@ -34,7 +34,6 @@ networks:
     internal: true
 
 volumes:
-  traefik_acme:
   postgres_data:
   valkey_data:
   mail_data:

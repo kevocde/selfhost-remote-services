@@ -86,7 +86,7 @@ services:
       - "80:8000"
       - "443:8443"
     volumes:
-      - traefik_acme:/letsencrypt
+      - ../../data/traefik/acme:/letsencrypt
       - ./dynamic:/etc/traefik/dynamic:ro
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]

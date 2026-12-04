@@ -69,6 +69,8 @@ services:
       - SETUID
     security_opt:
       - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=4m
     pids_limit: 128
     mem_limit: 600m
     logging: *default-logging
@@ -80,7 +82,10 @@ services:
       - sh
       - -ec
       - |
-        printf 'requirepass %s\nappendonly yes\nmaxmemory 512mb\nmaxmemory-policy noeviction\n' "$$VALKEY_PASSWORD" | exec docker-entrypoint.sh valkey-server -
+        umask 077
+        printf 'requirepass %s\nappendonly yes\nmaxmemory 512mb\nmaxmemory-policy noeviction\n' "$$VALKEY_PASSWORD" > /tmp/valkey.conf
+        chown valkey:valkey /tmp/valkey.conf
+        exec docker-entrypoint.sh valkey-server /tmp/valkey.conf
     volumes:
       - valkey_data:/data
     healthcheck:

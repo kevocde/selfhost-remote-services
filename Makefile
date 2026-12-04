@@ -23,11 +23,15 @@ help: ## Show available targets grouped by category
 
 init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-auth and data dirs
 	@mkdir -p data/mailserver/config data/n8n/files backups
+	@(umask 077; mkdir -p data/traefik/acme && touch data/traefik/acme/acme.json)
 	@chmod 755 backups
 	@if [ ! -f .env ]; then \
-	  (umask 077; awk 'BEGIN{srand()} { \
+	  HOST_UID="$$(id -u)"; HOST_GID="$$(id -g)"; \
+	  (umask 077; awk -v u="$$HOST_UID" -v g="$$HOST_GID" 'BEGIN{srand()} { \
 	    line=$$0; \
-	    if (line ~ /^GARAGE_RPC_SECRET=CHANGE_ME$$/) { \
+	    if (line ~ /^PUID=/) { line="PUID=" u; } \
+	    else if (line ~ /^PGID=/) { line="PGID=" g; } \
+	    else if (line ~ /^GARAGE_RPC_SECRET=CHANGE_ME$$/) { \
 	      "openssl rand -hex 32" | getline s; close("openssl rand -hex 32"); \
 	      sub(/CHANGE_ME/, s, line); \
 	    } else if (line ~ /=CHANGE_ME$$/) { \
@@ -36,7 +40,7 @@ init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-
 	    } \
 	    print line; \
 	  }' .env-example > .env); \
-	  echo "Created .env (0600). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE, SMTP_PASS and BACKUP_AGE_PUBLIC_KEY."; \
+	  echo "Created .env (0600, PUID=$$HOST_UID PGID=$$HOST_GID). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE, SMTP_PASS and BACKUP_AGE_PUBLIC_KEY."; \
 	else \
 	  echo ".env already exists (use 'make init-force' to regenerate)."; \
 	fi
@@ -118,7 +122,8 @@ ps: ## List container status
 	@$(COMPOSE) ps
 
 health: ## Show healthcheck status for all containers
-	@PROJ="$${COMPOSE_PROJECT_NAME:-$(DEFAULT_PROJECT)}"; \
+	@ENV_PROJ="$$( [ -f .env ] && $(call ENV_GET,COMPOSE_PROJECT_NAME) || true )"; \
+	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
 	docker ps --filter "label=com.docker.compose.project=$$PROJ" \
 	  --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
 
@@ -146,7 +151,8 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	EVO_DB="$$($(call ENV_GET,EVOLUTION_DB))"; \
 	DOC_DB="$$($(call ENV_GET,DOCMOST_DB))"; \
 	RET="$$($(call ENV_GET,BACKUP_RETENTION_DAYS))"; RET="$${RET:-7}"; \
-	PROJ="$${COMPOSE_PROJECT_NAME:-$(DEFAULT_PROJECT)}"; \
+	ENV_PROJ="$$($(call ENV_GET,COMPOSE_PROJECT_NAME))"; \
+	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
 	UID_G="$$(id -u):$$(id -g)"; \
 	test -n "$$AGE_PUB" && [[ "$$AGE_PUB" == age1* ]] || { echo "ERROR: Set valid BACKUP_AGE_PUBLIC_KEY=age1... in .env"; exit 1; }; \
 	TS="$$(date +%Y%m%d-%H%M%S)"; \
@@ -157,12 +163,13 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	  $(COMPOSE) exec -T db pg_dump -U "$$PG_USER" -Fc "$$d" > "$$TMP/critical/db/$${d}.dump"; \
 	done; \
 	docker run --rm -v "$${PROJ}_vault_data:/data" -v "$$TMP/critical/vault:/out" alpine:3.21 \
-	  sh -ec 'apk add -q sqlite && sqlite3 /data/db.sqlite3 ".backup /out/db.sqlite3" && for p in /data/rsa_key* /data/attachments /data/sends; do [ -e "$$p" ] && cp -a "$$p" /out/; done; chown -R '"$$UID_G"' /out'; \
+	  sh -ec 'apk add -q sqlite && sqlite3 /data/db.sqlite3 ".backup /out/db.sqlite3" && for p in /data/rsa_key* /data/attachments /data/sends; do if [ -e "$$p" ]; then cp -a "$$p" /out/; fi; done && chown -R '"$$UID_G"' /out'; \
 	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
 	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml stacks/traefik/dynamic/backup-auth.yml "$$TMP/critical/config/" 2>/dev/null || true; \
+	[ -f data/traefik/acme/acme.json ] && cp -a data/traefik/acme/acme.json "$$TMP/critical/config/acme.json"; \
 	[ -d data/mailserver/config ] && cp -a data/mailserver/config "$$TMP/critical/config/mailserver-config"; \
-	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$${PROJ}_traefik_acme:/t:ro" -v "$$TMP/critical:/out" alpine:3.21 \
-	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && tar -czf /out/traefik_acme.tar.gz -C /t . && chown '"$$UID_G"' /out/stirling_configs.tar.gz /out/traefik_acme.tar.gz'; \
+	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$$TMP/critical:/out" alpine:3.21 \
+	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && chown '"$$UID_G"' /out/stirling_configs.tar.gz'; \
 	tar -czf - -C "$$TMP/critical" . | age -r "$$AGE_PUB" -o "backups/vps-critical-$${TS}.tar.gz.age"; \
 	docker exec garage /garage meta snapshot >/dev/null 2>&1 || true; \
 	docker run --rm \
@@ -301,7 +308,7 @@ vault-lock: ## Disable Vaultwarden signups for normal operation
 	@echo "Vaultwarden signups DISABLED."
 
 audit: ## Quick security and health audit of the VPS deployment
-	@echo "=== File Permissions ===" && stat -c '%a %n' .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml 2>/dev/null || true
+	@echo "=== File Permissions ===" && stat -c '%a %n' .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json 2>/dev/null || true
 	@echo "=== Vaultwarden Signups ===" && grep '^VAULT_SIGNUPS_ALLOWED=' .env || true
 	@echo "=== Listening Host Ports ===" && ss -tlnp 2>/dev/null | head -n 30 || true
 	@echo "=== Container Health ===" && $(MAKE) --no-print-directory health
