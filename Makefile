@@ -167,9 +167,8 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
 	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml stacks/traefik/dynamic/backup-auth.yml "$$TMP/critical/config/" 2>/dev/null || true; \
 	[ -f data/traefik/acme/acme.json ] && cp -a data/traefik/acme/acme.json "$$TMP/critical/config/acme.json"; \
-	[ -d data/mailserver/config ] && cp -a data/mailserver/config "$$TMP/critical/config/mailserver-config"; \
-	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$$TMP/critical:/out" alpine:3.21 \
-	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && chown '"$$UID_G"' /out/stirling_configs.tar.gz'; \
+	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$(CURDIR)/data/mailserver/config:/m:ro" -v "$$TMP/critical:/out" alpine:3.21 \
+	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && tar -czf /out/mailserver_config.tar.gz -C /m . && chown '"$$UID_G"' /out/stirling_configs.tar.gz /out/mailserver_config.tar.gz'; \
 	tar -czf - -C "$$TMP/critical" . | age -r "$$AGE_PUB" -o "backups/vps-critical-$${TS}.tar.gz.age"; \
 	docker exec garage /garage meta snapshot >/dev/null 2>&1 || true; \
 	docker run --rm \
