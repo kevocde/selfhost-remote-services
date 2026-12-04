@@ -1,0 +1,37 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  backup-server:
+    image: nginx:${NGINX_VERSION:-1.27-alpine}
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 32m
+    logging: *default-logging
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../../backups:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.backups.rule=Host(`backups.${BASE_DOMAIN}`)
+      - traefik.http.routers.backups.entrypoints=websecure
+      - traefik.http.services.backups.loadbalancer.server.port=8080
+      - traefik.http.routers.backups.middlewares=sec-headers@file,tailscale-only@file,backup-auth@file,rate-limit-strict@file
+    networks:
+      - proxy

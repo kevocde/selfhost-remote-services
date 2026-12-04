@@ -1,0 +1,52 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  garage:
+    image: dxflrs/garage:${GARAGE_VERSION:-v2.6.0}
+    container_name: garage
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    logging: *default-logging
+    environment:
+      - GARAGE_RPC_SECRET=${GARAGE_RPC_SECRET}
+      - GARAGE_ADMIN_TOKEN=${GARAGE_ADMIN_TOKEN}
+      - GARAGE_S3_API_ROOT_DOMAIN=.s3.${BASE_DOMAIN}
+      - GARAGE_S3_WEB_ROOT_DOMAIN=.sites.${BASE_DOMAIN}
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.garage-s3.rule=Host(`s3.${BASE_DOMAIN}`)
+      - traefik.http.routers.garage-s3.entrypoints=websecure
+      - traefik.http.routers.garage-s3.service=garage-s3
+      - traefik.http.routers.garage-s3.middlewares=sec-headers@file,rate-limit-default@file
+      - traefik.http.services.garage-s3.loadbalancer.server.port=3900
+      - traefik.http.routers.garage-web.rule=${GARAGE_STATIC_HOST_RULE}
+      - traefik.http.routers.garage-web.entrypoints=websecure
+      - traefik.http.routers.garage-web.service=garage-web
+      - traefik.http.routers.garage-web.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
+      - traefik.http.services.garage-web.loadbalancer.server.port=3902
+      - traefik.http.routers.garage-admin.rule=Host(`garage-admin.${BASE_DOMAIN}`)
+      - traefik.http.routers.garage-admin.entrypoints=websecure
+      - traefik.http.routers.garage-admin.service=garage-admin
+      - traefik.http.routers.garage-admin.middlewares=sec-headers@file,tailscale-only@file
+      - traefik.http.services.garage-admin.loadbalancer.server.port=3903
+    networks:
+      - proxy
