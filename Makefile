@@ -79,9 +79,9 @@ validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and p
 	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
 	done
 	@test -f stacks/garage/garage.toml || { echo "ERROR: stacks/garage/garage.toml missing."; exit 1; }
-	@! grep -Eq 'CHANGE_ME|FILL_ME|example\.com' .env || { echo "ERROR: Unresolved placeholders in .env."; exit 1; }
-	@! grep -Eq 'example\.com' stacks/mailserver/mailserver.env || { echo "ERROR: Replace example.com in stacks/mailserver/mailserver.env."; exit 1; }
-	@! grep -Eq 'example\.com' stacks/garage/garage.toml || { echo "ERROR: Replace example.com in stacks/garage/garage.toml."; exit 1; }
+	@! grep -Eq '^[[:space:]]*[^#]*(CHANGE_ME|FILL_ME|example\.com)' .env || { echo "ERROR: Unresolved placeholders in .env."; exit 1; }
+	@! grep -Eq '^[[:space:]]*[^#]*example\.com' stacks/mailserver/mailserver.env || { echo "ERROR: Replace example.com in stacks/mailserver/mailserver.env."; exit 1; }
+	@! grep -Eq '^[[:space:]]*[^#]*example\.com' stacks/garage/garage.toml || { echo "ERROR: Replace example.com in stacks/garage/garage.toml."; exit 1; }
 	@$(COMPOSE) config --quiet
 	@python3 -c 'import tomllib; tomllib.load(open("stacks/garage/garage.toml", "rb"))'
 	@sh -n stacks/database/init-db.sh
