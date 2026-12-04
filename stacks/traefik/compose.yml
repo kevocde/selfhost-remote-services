@@ -62,6 +62,8 @@ services:
     depends_on:
       socket-proxy:
         condition: service_healthy
+    environment:
+      - CF_DNS_API_TOKEN=${CF_DNS_API_TOKEN}
     command:
       - "--api.dashboard=true"
       - "--api.insecure=false"
@@ -77,10 +79,14 @@ services:
       - "--entrypoints.web.http.redirections.entryPoint.scheme=https"
       - "--entrypoints.web.http.redirections.entryPoint.permanent=true"
       - "--entrypoints.websecure.address=:8443"
-      - "--entrypoints.websecure.http.tls=true"
       - "--entrypoints.websecure.http.tls.certResolver=mytlschallenge"
-      - "--certificatesresolvers.mytlschallenge.acme.httpchallenge=true"
-      - "--certificatesresolvers.mytlschallenge.acme.httpchallenge.entrypoint=web"
+      - "--entrypoints.websecure.http.tls.domains[0].main=${BASE_DOMAIN}"
+      - "--entrypoints.websecure.http.tls.domains[0].sans=*.${BASE_DOMAIN}"
+      - "--entrypoints.websecure.http.tls.domains[1].main=sites.${BASE_DOMAIN}"
+      - "--entrypoints.websecure.http.tls.domains[1].sans=*.sites.${BASE_DOMAIN}"
+      - "--certificatesresolvers.mytlschallenge.acme.dnschallenge=true"
+      - "--certificatesresolvers.mytlschallenge.acme.dnschallenge.provider=cloudflare"
+      - "--certificatesresolvers.mytlschallenge.acme.dnschallenge.resolvers=1.1.1.1:53,1.0.0.1:53"
       - "--certificatesresolvers.mytlschallenge.acme.email=${SSL_EMAIL}"
       - "--certificatesresolvers.mytlschallenge.acme.storage=/letsencrypt/acme.json"
     ports:

@@ -16,7 +16,7 @@ Point private admin DNS records to your VPS **Tailscale IP (`100.x.y.z`)** (via 
 - `garage-admin.<BASE_DOMAIN>` -> `100.x.y.z`
 - `backups.<BASE_DOMAIN>` -> `100.x.y.z`
 
-> Note: Let's Encrypt `tlschallenge` (ALPN-01) cannot reach RFC 6598 Tailscale IPs (`100.64.0.0/10`) from the public Internet. For trusted HTTPS certificates on Split-DNS hostnames, configure a DNS-01 challenge in Traefik (e.g. Cloudflare `dnschallenge.provider=cloudflare`), and narrow `tailscale-only` `sourceRange` in `stacks/traefik/dynamic/middlewares.yml` to your explicit Tailscale admin IPs.
+> Note: Traefik uses **Cloudflare DNS-01** (`CF_DNS_API_TOKEN`, scoped to `Zone → DNS → Edit` for your domain only) to issue wildcard certificates (`*.<BASE_DOMAIN>` and `*.sites.<BASE_DOMAIN>`), giving valid Let's Encrypt HTTPS on private Tailscale Split-DNS endpoints without leaking hostnames to Certificate Transparency. Narrow `tailscale-only` `sourceRange` in `stacks/traefik/dynamic/middlewares.yml` to your explicit Tailscale admin IPs.
 
 ## 2. SSH & Firewall (UFW + Docker Bypass Protection)
 

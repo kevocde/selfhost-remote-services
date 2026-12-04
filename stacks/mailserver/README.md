@@ -5,7 +5,7 @@ Full self-hosted mail server (SMTP + IMAPS 993 + Rspamd) managed through the roo
 ## Setup
 
 1. Run `make init` from the repository root (copies `mailserver.env-example` to gitignored `stacks/mailserver/mailserver.env`).
-2. Set `SSL_DOMAIN=mail.<your-domain>` and `POSTMASTER_ADDRESS=postmaster@<your-domain>` in `stacks/mailserver/mailserver.env`.
+2. Set `SSL_DOMAIN=<your-domain>` (root domain for Traefik wildcard cert lookup) and `POSTMASTER_ADDRESS=postmaster@<your-domain>` in `stacks/mailserver/mailserver.env`.
 3. Start the stack (`make up`), create mailboxes and generate DKIM:
 
 ```bash

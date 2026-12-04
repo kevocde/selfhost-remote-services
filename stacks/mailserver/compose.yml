@@ -5,26 +5,6 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  mailcert:
-    image: traefik/whoami:${WHOAMI_VERSION:-v1.11}
-    restart: unless-stopped
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 32
-    mem_limit: 32m
-    logging: *default-logging
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.mailcert.rule=Host(`mail.${BASE_DOMAIN}`)
-      - traefik.http.routers.mailcert.entrypoints=websecure
-      - traefik.http.services.mailcert.loadbalancer.server.port=80
-      - traefik.http.routers.mailcert.middlewares=sec-headers@file,tailscale-only@file
-    networks:
-      - proxy
-
   mailserver:
     image: ghcr.io/docker-mailserver/docker-mailserver:${DMS_VERSION:-17.0.0}
     container_name: mailserver
