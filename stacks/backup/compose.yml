@@ -11,12 +11,13 @@ services:
     user: "101:101"
     read_only: true
     tmpfs:
-      - /tmp
-      - /var/cache/nginx
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=16m
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 64
     mem_limit: 32m
     logging: *default-logging
     volumes:
@@ -29,9 +30,10 @@ services:
       retries: 3
     labels:
       - traefik.enable=true
+      - traefik.docker.network=backup_net
       - traefik.http.routers.backups.rule=Host(`backups.${BASE_DOMAIN}`)
       - traefik.http.routers.backups.entrypoints=websecure
       - traefik.http.services.backups.loadbalancer.server.port=8080
       - traefik.http.routers.backups.middlewares=sec-headers@file,tailscale-only@file,backup-auth@file,rate-limit-strict@file
     networks:
-      - proxy
+      - backup_net

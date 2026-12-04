@@ -18,15 +18,14 @@ services:
       - SETUID
     security_opt:
       - no-new-privileges:true
-    mem_limit: 1024m
+    pids_limit: 256
+    mem_limit: 2048m
     logging: *default-logging
     environment:
-      - DOCKER_ENABLE_SECURITY=true
       - SECURITY_ENABLELOGIN=true
       - SECURITY_LOGINMETHOD=normal
       - SECURITY_INITIALLOGIN_USERNAME=${STIRLING_ADMIN_USER:-admin}
       - SECURITY_INITIALLOGIN_PASSWORD=${STIRLING_ADMIN_PASS}
-      - DISABLE_ADDITIONAL_FEATURES=false
       - SYSTEM_DEFAULTLOCALE=es-ES
       - METRICS_ENABLED=false
       - TZ=${TIMEZONE}
@@ -41,9 +40,10 @@ services:
       start_period: 45s
     labels:
       - traefik.enable=true
+      - traefik.docker.network=stirling_net
       - traefik.http.routers.stirling.rule=Host(`${STIRLING_SUBDOMAIN:-pdf}.${BASE_DOMAIN}`)
       - traefik.http.routers.stirling.entrypoints=websecure
       - traefik.http.services.stirling.loadbalancer.server.port=8080
       - traefik.http.routers.stirling.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
     networks:
-      - proxy
+      - stirling_net

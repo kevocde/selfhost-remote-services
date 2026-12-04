@@ -14,13 +14,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 128
     mem_limit: 256m
     logging: *default-logging
     environment:
       - GARAGE_RPC_SECRET=${GARAGE_RPC_SECRET}
       - GARAGE_ADMIN_TOKEN=${GARAGE_ADMIN_TOKEN}
-      - GARAGE_S3_API_ROOT_DOMAIN=.s3.${BASE_DOMAIN}
-      - GARAGE_S3_WEB_ROOT_DOMAIN=.sites.${BASE_DOMAIN}
+      - GARAGE_METRICS_TOKEN=${GARAGE_ADMIN_TOKEN}
     volumes:
       - ./garage.toml:/etc/garage.toml:ro
       - garage_meta:/var/lib/garage/meta
@@ -33,6 +33,7 @@ services:
       start_period: 15s
     labels:
       - traefik.enable=true
+      - traefik.docker.network=garage_net
       - traefik.http.routers.garage-s3.rule=Host(`s3.${BASE_DOMAIN}`)
       - traefik.http.routers.garage-s3.entrypoints=websecure
       - traefik.http.routers.garage-s3.service=garage-s3
@@ -49,4 +50,4 @@ services:
       - traefik.http.routers.garage-admin.middlewares=sec-headers@file,tailscale-only@file
       - traefik.http.services.garage-admin.loadbalancer.server.port=3903
     networks:
-      - proxy
+      - garage_net

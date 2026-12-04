@@ -20,6 +20,18 @@ networks:
   mail_net:
     internal: true
   mail_egress:
+  backup_net:
+    name: backup_net
+    internal: true
+  garage_net:
+    name: garage_net
+    internal: true
+  vault_net:
+    name: vault_net
+    internal: true
+  stirling_net:
+    name: stirling_net
+    internal: true
 
 volumes:
   traefik_acme:

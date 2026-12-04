@@ -12,6 +12,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 128
     mem_limit: 256m
     logging: *default-logging
     depends_on:
@@ -42,10 +43,11 @@ services:
       retries: 3
     labels:
       - traefik.enable=true
+      - traefik.docker.network=vault_net
       - traefik.http.routers.vault.rule=Host(`vault.${BASE_DOMAIN}`)
       - traefik.http.routers.vault.entrypoints=websecure
       - traefik.http.services.vault.loadbalancer.server.port=8080
       - traefik.http.routers.vault.middlewares=sec-headers@file,rate-limit-strict@file
     networks:
-      - proxy
+      - vault_net
       - mail_net
