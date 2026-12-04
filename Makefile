@@ -49,12 +49,13 @@ init: ## Generate .env with strong random secrets, mailserver.env, backup-auth a
 	  echo "Created stacks/mailserver/mailserver.env. Set SSL_DOMAIN and POSTMASTER_ADDRESS."; \
 	fi
 	@if [ ! -f stacks/traefik/dynamic/backup-auth.yml ]; then \
-	  set -a && source .env && set +a; \
+	  USER_VAL="$$(awk -F= '/^BACKUP_HTTP_USER=/{sub(/^[^=]*=/,""); print; exit}' .env)"; \
+	  PASS_VAL="$$(awk -F= '/^BACKUP_HTTP_PASS=/{sub(/^[^=]*=/,""); print; exit}' .env)"; \
 	  if command -v htpasswd >/dev/null 2>&1; then \
-	    ENTRY="$$(htpasswd -nbB "$$BACKUP_HTTP_USER" "$$BACKUP_HTTP_PASS")"; \
+	    ENTRY="$$(htpasswd -nbB "$$USER_VAL" "$$PASS_VAL")"; \
 	  else \
-	    HASH="$$(openssl passwd -apr1 "$$BACKUP_HTTP_PASS")"; \
-	    ENTRY="$${BACKUP_HTTP_USER}:$${HASH}"; \
+	    HASH="$$(openssl passwd -apr1 "$$PASS_VAL")"; \
+	    ENTRY="$${USER_VAL}:$${HASH}"; \
 	  fi; \
 	  printf 'http:\n  middlewares:\n    backup-auth:\n      basicAuth:\n        users:\n          - "%s"\n' "$$ENTRY" > stacks/traefik/dynamic/backup-auth.yml; \
 	  chmod 600 stacks/traefik/dynamic/backup-auth.yml; \
