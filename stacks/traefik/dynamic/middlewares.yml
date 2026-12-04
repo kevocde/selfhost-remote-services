@@ -1,0 +1,47 @@
+http:
+  middlewares:
+    sec-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+
+    sec-headers-sameorigin:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        customFrameOptionsValue: "SAMEORIGIN"
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+
+    rate-limit-default:
+      rateLimit:
+        average: 100
+        burst: 200
+        period: 1s
+
+    rate-limit-strict:
+      rateLimit:
+        average: 20
+        burst: 40
+        period: 1m
+
+    tailscale-only:
+      ipAllowList:
+        sourceRange:
+          - "100.64.0.0/10"
+          - "fd7a:115c:a1e0::/48"
+          - "127.0.0.1/32"
+          - "::1/128"
