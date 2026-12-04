@@ -2,118 +2,37 @@ include:
   - ./stacks/traefik/compose.yml
   - ./stacks/database/compose.yml
   - ./stacks/mailserver/compose.yml
+  - ./stacks/vaultwarden/compose.yml
+  - ./stacks/n8n/compose.yml
+  - ./stacks/evolution/compose.yml
+  - ./stacks/docmost/compose.yml
+  - ./stacks/stirling-pdf/compose.yml
+  - ./stacks/garage/compose.yml
+  - ./stacks/backup/compose.yml
 
-services:
-
-  n8n:
-    image: docker.n8n.io/n8nio/n8n
-    depends_on:
-      - db
-      - redis
-    restart: always
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.n8n.rule=Host(`n8n.${BASE_DOMAIN}`)
-      - traefik.http.routers.n8n.tls=true
-      - traefik.http.routers.n8n.entrypoints=web,websecure
-      - traefik.http.services.n8n.loadbalancer.server.port=5678
-      - traefik.http.routers.n8n.tls.certresolver=mytlschallenge
-      - traefik.http.middlewares.n8n.headers.SSLRedirect=true
-      - traefik.http.middlewares.n8n.headers.STSSeconds=315360000
-      - traefik.http.middlewares.n8n.headers.browserXSSFilter=true
-      - traefik.http.middlewares.n8n.headers.contentTypeNosniff=true
-      - traefik.http.middlewares.n8n.headers.forceSTSHeader=true
-      - traefik.http.middlewares.n8n.headers.SSLHost=${BASE_DOMAIN}
-      - traefik.http.middlewares.n8n.headers.STSIncludeSubdomains=true
-      - traefik.http.middlewares.n8n.headers.STSPreload=true
-      - traefik.http.routers.n8n.middlewares=n8n@docker
-    environment:
-      - N8N_HOST=n8n.${BASE_DOMAIN}
-      - N8N_PORT=5678
-      - N8N_PROTOCOL=https
-      - NODE_ENV=production
-      - WEBHOOK_URL=https://n8n.${BASE_DOMAIN}/
-      - GENERIC_TIMEZONE=${TIMEZONE}
-      - DB_TYPE=postgresdb
-      - DB_POSTGRESDB_DATABASE=${N8N_DB}
-      - DB_POSTGRESDB_HOST=db
-      - DB_POSTGRESDB_PORT=5432
-      - DB_POSTGRESDB_USER=${POSTGRES_USER}
-      - DB_POSTGRESDB_SCHEMA=public
-      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASS}
-    volumes:
-      - n8n:/home/node/.n8n
-      - ./docker/n8n/files:/files
-
-  evolution:
-    image: evoapicloud/evolution-api:latest
-    restart: always
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.evolution.rule=Host(`evolution.${BASE_DOMAIN}`)
-      - traefik.http.routers.evolution.tls=true
-      - traefik.http.routers.evolution.entrypoints=web,websecure
-      - traefik.http.routers.evolution.tls.certresolver=mytlschallenge
-      - traefik.http.services.evolution.loadbalancer.server.port=8080
-      - traefik.http.middlewares.evolution.headers.SSLRedirect=true
-      - traefik.http.middlewares.evolution.headers.STSSeconds=315360000
-      - traefik.http.middlewares.evolution.headers.browserXSSFilter=true
-      - traefik.http.middlewares.evolution.headers.contentTypeNosniff=true
-      - traefik.http.middlewares.evolution.headers.forceSTSHeader=true
-      - traefik.http.middlewares.evolution.headers.STSIncludeSubdomains=true
-      - traefik.http.middlewares.evolution.headers.STSPreload=true
-      - traefik.http.routers.evolution.middlewares=evolution@docker
-    environment:
-      - AUTHENTICATION_API_KEY=${EVOLUTION_APIKEY}
-      - DATABASE_ENABLED=true
-      - DATABASE_PROVIDER=postgresql
-      - DATABASE_CONNECTION_URI=postgres://${POSTGRES_USER}:${POSTGRES_PASS}@db:5432/${EVOLUTION_DB}?schema=public
-      - DATABASE_CONNECTION_CLIENT_NAME=evolution_exchange
-      - DATABASE_SAVE_DATA_INSTANCE=true
-      - DATABASE_SAVE_DATA_NEW_MESSAGE=true
-      - DATABASE_SAVE_MESSAGE_UPDATE=true
-      - DATABASE_SAVE_DATA_CONTACTS=true
-      - DATABASE_SAVE_DATA_CHATS=true
-      - DATABASE_SAVE_DATA_LABELS=true
-      - DATABASE_SAVE_DATA_HISTORIC=true
-      - CACHE_REDIS_ENABLED=true
-      - CACHE_REDIS_URI=redis://redis:6379/6
-      - CACHE_REDIS_PREFIX_KEY=evolution
-      - CACHE_REDIS_SAVE_INSTANCES=false
-      - CACHE_LOCAL_ENABLED=false
-      - CONFIG_SESSION_PHONE_VERSION=${EVOLUTION_WSP_VERSION}
-    volumes:
-      - evolution:/evolution/instances
-
-  vault:
-    image: vaultwarden/server:latest
-    restart: unless-stopped
-    environment:
-      DOMAIN: "https://vault.${BASE_DOMAIN}"
-      SIGNUPS_ALLOWED: "true"
-    volumes:
-      - vault:/data/
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.vault.rule=Host(`vault.${BASE_DOMAIN}`)
-      - traefik.http.routers.vault.entrypoints=websecure
-      - traefik.http.routers.vault.tls=true
-      - traefik.http.routers.vault.tls.certresolver=mytlschallenge
-      - traefik.http.services.vault.loadbalancer.server.port=80
-      - traefik.http.middlewares.vault.headers.STSSeconds=315360000
-      - traefik.http.middlewares.vault.headers.browserXSSFilter=true
-      - traefik.http.middlewares.vault.headers.contentTypeNosniff=true
-      - traefik.http.middlewares.vault.headers.forceSTSHeader=true
-      - traefik.http.middlewares.vault.headers.STSIncludeSubdomains=true
-      - traefik.http.middlewares.vault.headers.STSPreload=true
-      - traefik.http.routers.vault.middlewares=vault@docker
-    depends_on:
-      - traefik
+networks:
+  proxy:
+    name: proxy
+  socket_proxy:
+    internal: true
+  core_backend:
+    internal: true
+  mail_net:
+    internal: true
+  mail_egress:
 
 volumes:
-  traefik:
-    name: remote-services_traefik
-  db:
-  n8n:
-  evolution:
-  vault:
+  traefik_acme:
+  postgres_data:
+  valkey_data:
+  mail_data:
+  mail_state:
+  mail_logs:
+  n8n_data:
+  evolution_data:
+  vault_data:
+  docmost_data:
+  stirling_configs:
+  stirling_tessdata:
+  garage_meta:
+  garage_data:
