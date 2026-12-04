@@ -1,4 +1,5 @@
 #!/bin/sh
+(
 set -eu
 
 create_isolated_db() {
@@ -24,3 +25,4 @@ EOSQL
 create_isolated_db "$N8N_DB" "$N8N_DB_USER" "$N8N_DB_PASS"
 create_isolated_db "$EVOLUTION_DB" "$EVOLUTION_DB_USER" "$EVOLUTION_DB_PASS"
 create_isolated_db "$DOCMOST_DB" "$DOCMOST_DB_USER" "$DOCMOST_DB_PASS"
+)

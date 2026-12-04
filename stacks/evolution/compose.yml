@@ -12,6 +12,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 256
     mem_limit: 1024m
     logging: *default-logging
     depends_on:

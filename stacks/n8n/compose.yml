@@ -12,6 +12,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    pids_limit: 256
     mem_limit: 1024m
     logging: *default-logging
     depends_on:
@@ -43,7 +44,7 @@ services:
       - n8n_data:/home/node/.n8n
       - ../../data/n8n/files:/files
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
