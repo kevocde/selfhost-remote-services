@@ -16,14 +16,16 @@ OpenCloud (`opencloudeu/opencloud:9.1.1`) provides a modern, Go-based private fi
 - **Upgrading an existing `.env`:** Append the variables while preserving `0600` permissions:
 
 ```bash
-umask 077
-cat <<EOF >> .env
+(
+  umask 077
+  cat <<EOF >> .env
 
 OPENCLOUD_VERSION=9.1.1
 OPENCLOUD_SUBDOMAIN=drive
 OPENCLOUD_ADMIN_PASS=$(make gen-secret)
 EOF
-chmod 600 .env
+  chmod 600 .env
+)
 ```
 
 Ensure `drive.<BASE_DOMAIN>` resolves to your VPS public IP (covered automatically if using a wildcard `*.<BASE_DOMAIN>` DNS record), then validate and start:

@@ -32,7 +32,7 @@ services:
       PROXY_HTTP_ADDR: "0.0.0.0:9200"
       PROXY_TLS: "false"
       PROXY_ENABLE_BASIC_AUTH: "false"
-      PROXY_CSP_CONFIG_FILE_LOCATION: "/etc/opencloud/csp.yaml"
+      PROXY_CSP_CONFIG_FILE_OVERRIDE_LOCATION: "/etc/opencloud/csp.yaml"
       IDM_CREATE_DEMO_USERS: "false"
       IDM_ADMIN_PASSWORD: "${OPENCLOUD_ADMIN_PASS}"
       FRONTEND_ARCHIVER_MAX_SIZE: "5368709120"
