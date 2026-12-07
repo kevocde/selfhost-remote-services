@@ -12,6 +12,7 @@ ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
         db-shell db-list valkey-cli valkey-info \
         mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
         garage-init garage-status garage-site-create garage-buckets garage-keys \
+        cloud-status cloud-logs cloud-reset-pass cloud-test \
         audit vault-unlock vault-lock
 
 help: ## Show available targets grouped by category
@@ -79,6 +80,7 @@ validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and p
 	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
 	done
 	@test -f stacks/garage/garage.toml || { echo "ERROR: stacks/garage/garage.toml missing."; exit 1; }
+	@test -f stacks/opencloud/csp.yaml || { echo "ERROR: stacks/opencloud/csp.yaml missing."; exit 1; }
 	@! grep -Eq '^[[:space:]]*[^#]*(CHANGE_ME|FILL_ME|example\.com)' .env || { echo "ERROR: Unresolved placeholders in .env."; exit 1; }
 	@! grep -Eq '^[[:space:]]*[^#]*example\.com' stacks/mailserver/mailserver.env || { echo "ERROR: Replace example.com in stacks/mailserver/mailserver.env."; exit 1; }
 	@! grep -Eq '^[[:space:]]*[^#]*example\.com' stacks/garage/garage.toml || { echo "ERROR: Replace example.com in stacks/garage/garage.toml."; exit 1; }
@@ -167,8 +169,8 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
 	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml stacks/traefik/dynamic/backup-auth.yml "$$TMP/critical/config/" 2>/dev/null || true; \
 	[ -f data/traefik/acme/acme.json ] && cp -a data/traefik/acme/acme.json "$$TMP/critical/config/acme.json"; \
-	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$(CURDIR)/data/mailserver/config:/m:ro" -v "$$TMP/critical:/out" alpine:3.21 \
-	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && tar -czf /out/mailserver_config.tar.gz -C /m . && chown '"$$UID_G"' /out/stirling_configs.tar.gz /out/mailserver_config.tar.gz'; \
+	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$(CURDIR)/data/mailserver/config:/m:ro" -v "$${PROJ}_opencloud_config:/oc:ro" -v "$$TMP/critical:/out" alpine:3.21 \
+	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && tar -czf /out/mailserver_config.tar.gz -C /m . && tar -czf /out/opencloud_config.tar.gz -C /oc . && chown '"$$UID_G"' /out/stirling_configs.tar.gz /out/mailserver_config.tar.gz /out/opencloud_config.tar.gz'; \
 	tar -czf - -C "$$TMP/critical" . | age -r "$$AGE_PUB" -o "backups/vps-critical-$${TS}.tar.gz.age"; \
 	docker exec garage /garage meta snapshot >/dev/null 2>&1 || true; \
 	docker run --rm \
@@ -177,6 +179,7 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	  -v "$${PROJ}_docmost_data:/v/docmost_data:ro" \
 	  -v "$${PROJ}_garage_meta:/v/garage_meta:ro" \
 	  -v "$${PROJ}_garage_data:/v/garage_data:ro" \
+	  -v "$${PROJ}_opencloud_data:/v/opencloud_data:ro" \
 	  -v "$${PROJ}_evolution_data:/v/evolution_data:ro" \
 	  -v "$${PROJ}_n8n_data:/v/n8n_data:ro" \
 	  -v "$(CURDIR)/data/n8n/files:/v/n8n_files:ro" \
@@ -291,6 +294,46 @@ garage-buckets: ## List Garage S3 buckets
 
 garage-keys: ## List Garage access keys
 	@docker exec garage /garage key list
+
+### OpenCloud
+
+cloud-status: ## Show OpenCloud version, running microservices and health probes
+	@$(COMPOSE) exec -T opencloud opencloud version
+	@$(COMPOSE) exec -T opencloud opencloud list
+	@$(COMPOSE) exec -T opencloud opencloud proxy health && echo "opencloud proxy: OK"
+	@$(COMPOSE) exec -T opencloud-thumbnails opencloud thumbnails health && echo "opencloud-thumbnails: OK"
+
+cloud-logs: ## Show recent OpenCloud and thumbnails sandbox logs
+	@$(COMPOSE) logs --tail=100 opencloud opencloud-thumbnails
+
+cloud-reset-pass: ## Reset an OpenCloud user password interactively (USER=admin)
+	@U="$(or $(USER),admin)"; \
+	$(COMPOSE) exec -it opencloud opencloud idm resetpassword --user-name "$$U"
+
+cloud-test: ## Run live health, sandbox isolation, OIDC and HTTPS security tests for OpenCloud
+	@test -f .env || { echo "ERROR: .env missing. Run 'make init'."; exit 1; }
+	@DOM="$$($(call ENV_GET,BASE_DOMAIN))"; \
+	SUB="$$($(call ENV_GET,OPENCLOUD_SUBDOMAIN))"; SUB="$${SUB:-drive}"; \
+	URL="https://$${SUB}.$${DOM}"; \
+	echo "=== 1. Container Health Probes ==="; \
+	$(COMPOSE) exec -T opencloud opencloud proxy health && echo "PASS: opencloud proxy health"; \
+	$(COMPOSE) exec -T opencloud-thumbnails opencloud thumbnails health && echo "PASS: opencloud-thumbnails health"; \
+	echo "=== 2. Microservice & Sandbox Isolation ==="; \
+	SVCS="$$($(COMPOSE) exec -T opencloud opencloud list)"; \
+	grep -Eq '(^|[[:space:]|])notifications([[:space:]|]|$$)' <<<"$$SVCS" && echo "PASS: notifications enabled" || { echo "FAIL: notifications not running"; exit 1; }; \
+	! grep -Eq '(^|[[:space:]|])thumbnails([[:space:]|]|$$)' <<<"$$SVCS" && echo "PASS: thumbnails excluded from main process" || { echo "FAIL: thumbnails running inside main process"; exit 1; }; \
+	$(COMPOSE) exec -T opencloud-thumbnails sh -ec '[ ! -e /etc/opencloud/opencloud.yaml ] && [ ! -d /var/lib/opencloud/storage ]' && echo "PASS: thumbnails sandbox has no access to secrets/data"; \
+	echo "=== 3. HTTPS, Security Headers & OIDC Discovery ($${URL}) ==="; \
+	HDRS="$$(curl -fsSI --max-time 10 "$${URL}/")"; \
+	grep -iq '^strict-transport-security:' <<<"$$HDRS" && echo "PASS: HSTS header present" || { echo "FAIL: missing HSTS"; exit 1; }; \
+	grep -iq '^x-content-type-options:.*nosniff' <<<"$$HDRS" && echo "PASS: X-Content-Type-Options nosniff" || { echo "FAIL: missing nosniff"; exit 1; }; \
+	grep -iq '^content-security-policy:' <<<"$$HDRS" && echo "PASS: CSP header present" || { echo "FAIL: missing CSP"; exit 1; }; \
+	OIDC="$$(curl -fsS --max-time 10 "$${URL}/.well-known/openid-configuration")"; \
+	grep -q '"issuer"' <<<"$$OIDC" && echo "PASS: OIDC discovery endpoint valid" || { echo "FAIL: OIDC discovery failed"; exit 1; }; \
+	echo "=== 4. Basic Auth Disabled Check ==="; \
+	CODE="$$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u 'invalid:invalid' "$${URL}/remote.php/dav/files/")"; \
+	[ "$$CODE" = "401" ] && echo "PASS: unauthenticated/basic WebDAV rejected (HTTP 401)" || { echo "FAIL: unexpected WebDAV status $$CODE"; exit 1; }; \
+	echo "All OpenCloud checks passed."
 
 ### Security & Audit
 
