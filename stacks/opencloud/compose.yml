@@ -1,0 +1,108 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  opencloud:
+    image: opencloudeu/opencloud:${OPENCLOUD_VERSION:-9.1.1}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1024m
+    logging: *default-logging
+    entrypoint: ["/bin/sh"]
+    command: ["-c", "opencloud init || true; exec opencloud server"]
+    depends_on:
+      opencloud-thumbnails:
+        condition: service_healthy
+    environment:
+      OC_URL: "https://${OPENCLOUD_SUBDOMAIN:-drive}.${BASE_DOMAIN}"
+      OC_LOG_LEVEL: "warn"
+      OC_INSECURE: "false"
+      OC_DEFAULT_LANGUAGE: "es"
+      PROXY_HTTP_ADDR: "0.0.0.0:9200"
+      PROXY_TLS: "false"
+      PROXY_ENABLE_BASIC_AUTH: "false"
+      PROXY_CSP_CONFIG_FILE_LOCATION: "/etc/opencloud/csp.yaml"
+      IDM_CREATE_DEMO_USERS: "false"
+      IDM_ADMIN_PASSWORD: "${OPENCLOUD_ADMIN_PASS}"
+      FRONTEND_ARCHIVER_MAX_SIZE: "5368709120"
+      FRONTEND_CHECK_FOR_UPDATES: "false"
+      OC_SHARING_PUBLIC_SHARE_MUST_HAVE_PASSWORD: "true"
+      OC_SHARING_PUBLIC_WRITEABLE_SHARE_MUST_HAVE_PASSWORD: "true"
+      OC_ENABLE_GUEST_LINKS: "false"
+      OC_PASSWORD_POLICY_DISABLED: "false"
+      OC_PASSWORD_POLICY_MIN_CHARACTERS: "12"
+      OC_PASSWORD_POLICY_MIN_LOWERCASE_CHARACTERS: "1"
+      OC_PASSWORD_POLICY_MIN_UPPERCASE_CHARACTERS: "1"
+      OC_PASSWORD_POLICY_MIN_DIGITS: "1"
+      OC_PASSWORD_POLICY_MIN_SPECIAL_CHARACTERS: "1"
+      OC_ADD_RUN_SERVICES: "notifications"
+      OC_EXCLUDE_RUN_SERVICES: "thumbnails"
+      WEBDAV_THUMBNAILS_GENERATOR_URL: "http://opencloud-thumbnails:9186"
+      NOTIFICATIONS_SMTP_HOST: "mail.${BASE_DOMAIN}"
+      NOTIFICATIONS_SMTP_PORT: "587"
+      NOTIFICATIONS_SMTP_SENDER: "OpenCloud <${SMTP_USER}>"
+      NOTIFICATIONS_SMTP_USERNAME: "${SMTP_USER}"
+      NOTIFICATIONS_SMTP_PASSWORD: "${SMTP_PASS}"
+      NOTIFICATIONS_SMTP_AUTHENTICATION: "auto"
+      NOTIFICATIONS_SMTP_ENCRYPTION: "starttls"
+      NOTIFICATIONS_SMTP_INSECURE: "false"
+    volumes:
+      - opencloud_config:/etc/opencloud
+      - opencloud_data:/var/lib/opencloud
+      - ./csp.yaml:/etc/opencloud/csp.yaml:ro
+    healthcheck:
+      test: ["CMD", "opencloud", "proxy", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=opencloud_net
+      - traefik.http.routers.opencloud.rule=Host(`${OPENCLOUD_SUBDOMAIN:-drive}.${BASE_DOMAIN}`)
+      - traefik.http.routers.opencloud.entrypoints=websecure
+      - traefik.http.services.opencloud.loadbalancer.server.port=9200
+      - traefik.http.routers.opencloud.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
+    networks:
+      - opencloud_net
+      - opencloud_thumbnails_net
+      - mail_net
+
+  opencloud-thumbnails:
+    image: opencloudeu/opencloud:${OPENCLOUD_VERSION:-9.1.1}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    logging: *default-logging
+    command: ["thumbnails", "server"]
+    environment:
+      THUMBNAILS_HTTP_ADDR: "0.0.0.0:9186"
+      MICRO_REGISTRY: "memory"
+      OC_LOG_LEVEL: "warn"
+    healthcheck:
+      test: ["CMD", "opencloud", "thumbnails", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - opencloud_thumbnails_net

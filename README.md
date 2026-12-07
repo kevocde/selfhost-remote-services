@@ -15,6 +15,7 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS (8+ GB RAM
 | `stacks/docmost` | Docmost 0.98.1 (wiki, diagrams, docs) | `docs.<domain>` |
 | `stacks/stirling-pdf` | Stirling PDF (mandatory login) | `pdf.<domain>` |
 | `stacks/garage` | Garage v2.6.0 (S3 API + static sites `s3_web`) | `s3.<domain>`, `sites.*`, `garage-admin.<domain>` (Tailscale only) |
+| `stacks/opencloud` | OpenCloud 9.1.1 + isolated `thumbnails` sandbox | `drive.<domain>` |
 | `stacks/backup` | Read-only Nginx portal for `age`-encrypted archives | `backups.<domain>` (Tailscale + BasicAuth) |
 
 ## Quick Start (Fresh VPS)
@@ -82,6 +83,7 @@ Run `make help` to see all operational commands.
 ## Guides
 
 - [VPS Host Hardening & Tailscale Split DNS](docs/VPS_HARDENING.md)
+- [Private File Cloud with OpenCloud](docs/OPENCLOUD_CLOUD.md)
 - [Static Websites & S3 with Garage](docs/STATIC_SITES_GARAGE.md)
 - [Encrypted Backups & Pull-Based Local Sync](docs/BACKUPS_AND_RESTORE.md)
 - [Mailserver DNS & Setup](stacks/mailserver/README.md)
