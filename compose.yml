@@ -8,6 +8,7 @@ include:
   - ./stacks/docmost/compose.yml
   - ./stacks/stirling-pdf/compose.yml
   - ./stacks/garage/compose.yml
+  - ./stacks/opencloud/compose.yml
   - ./stacks/backup/compose.yml
 
 networks:
@@ -32,6 +33,11 @@ networks:
   stirling_net:
     name: stirling_net
     internal: true
+  opencloud_net:
+    name: opencloud_net
+    internal: true
+  opencloud_thumbnails_net:
+    internal: true
 
 volumes:
   postgres_data:
@@ -47,3 +53,5 @@ volumes:
   stirling_tessdata:
   garage_meta:
   garage_data:
+  opencloud_config:
+  opencloud_data:

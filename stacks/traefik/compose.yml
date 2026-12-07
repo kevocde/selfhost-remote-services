@@ -113,3 +113,4 @@ services:
       - garage_net
       - vault_net
       - stirling_net
+      - opencloud_net
