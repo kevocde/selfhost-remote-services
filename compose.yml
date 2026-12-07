@@ -35,7 +35,6 @@ networks:
     internal: true
   opencloud_net:
     name: opencloud_net
-    internal: true
   opencloud_thumbnails_net:
     internal: true
 
