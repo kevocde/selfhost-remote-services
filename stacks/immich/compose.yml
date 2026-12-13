@@ -1,0 +1,123 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  immich-postgres:
+    image: ghcr.io/immich-app/postgres:${IMMICH_POSTGRES_VERSION:-14-vectorchord0.4.3-pgvectors0.2.0}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    shm_size: 256m
+    mem_limit: 1024m
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: "${IMMICH_DB_USER:-postgres}"
+      POSTGRES_PASSWORD: "${IMMICH_DB_PASS}"
+      POSTGRES_DB: "${IMMICH_DB_NAME:-immich}"
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+      DB_STORAGE_TYPE: "SSD"
+    volumes:
+      - immich_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --dbname=\"$${POSTGRES_DB}\" --username=\"$${POSTGRES_USER}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - immich_internal
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v3.4.2}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2048m
+    logging: *default-logging
+    environment:
+      TZ: "${TIMEZONE}"
+      IMMICH_LOG_LEVEL: "warn"
+      MACHINE_LEARNING_MODEL_REVISION: "v2"
+      MACHINE_LEARNING_WORKERS: "1"
+      MACHINE_LEARNING_MODEL_TTL: "300"
+      MACHINE_LEARNING_MODEL_TTL_POLL_S: "60"
+      MACHINE_LEARNING_REQUEST_THREADS: "2"
+      MACHINE_LEARNING_MODEL_INTER_OP_THREADS: "1"
+      MACHINE_LEARNING_MODEL_INTRA_OP_THREADS: "2"
+    volumes:
+      - immich_model_cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "healthcheck.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - immich_ml_net
+
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v3.4.2}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 1536m
+    logging: *default-logging
+    depends_on:
+      immich-postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      immich-machine-learning:
+        condition: service_healthy
+    environment:
+      TZ: "${TIMEZONE}"
+      IMMICH_LOG_LEVEL: "warn"
+      DB_HOSTNAME: "immich-postgres"
+      DB_PORT: "5432"
+      DB_USERNAME: "${IMMICH_DB_USER:-postgres}"
+      DB_PASSWORD: "${IMMICH_DB_PASS}"
+      DB_DATABASE_NAME: "${IMMICH_DB_NAME:-immich}"
+      REDIS_HOSTNAME: "valkey"
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: "${VALKEY_PASSWORD}"
+      REDIS_DBINDEX: "2"
+      IMMICH_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    volumes:
+      - immich_data:/data
+    healthcheck:
+      test: ["CMD", "immich-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=immich_net
+      - traefik.http.routers.immich.rule=Host(`${IMMICH_SUBDOMAIN:-photos}.${BASE_DOMAIN}`)
+      - traefik.http.routers.immich.entrypoints=websecure
+      - traefik.http.services.immich.loadbalancer.server.port=2283
+      - traefik.http.routers.immich.middlewares=sec-headers-sameorigin@file,rate-limit-default@file
+    networks:
+      - immich_net
+      - immich_internal
+      - immich_ml_net
+      - core_backend
+      - mail_net
