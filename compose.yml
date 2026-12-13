@@ -9,6 +9,7 @@ include:
   - ./stacks/stirling-pdf/compose.yml
   - ./stacks/garage/compose.yml
   - ./stacks/opencloud/compose.yml
+  - ./stacks/immich/compose.yml
   - ./stacks/backup/compose.yml
 
 networks:
@@ -37,6 +38,11 @@ networks:
     name: opencloud_net
   opencloud_thumbnails_net:
     internal: true
+  immich_net:
+    name: immich_net
+  immich_internal:
+    internal: true
+  immich_ml_net:
 
 volumes:
   postgres_data:
@@ -54,3 +60,6 @@ volumes:
   garage_data:
   opencloud_config:
   opencloud_data:
+  immich_postgres_data:
+  immich_data:
+  immich_model_cache:

@@ -114,3 +114,4 @@ services:
       - vault_net
       - stirling_net
       - opencloud_net
+      - immich_net
