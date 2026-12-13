@@ -2,8 +2,8 @@
 
 Backups are created hot, encrypted with **`age` (X25519 + ChaCha20-Poly1305 AEAD)** using an asymmetric public key (`BACKUP_AGE_PUBLIC_KEY=age1...`), and packaged into two compact archives plus a checksum manifest:
 
-- `latest-critical.tar.gz.age` — Vaultwarden (`sqlite3 .backup` + RSA keys + attachments), PostgreSQL (`pg_dumpall` + per-DB `.dump` files for `n8n`, `evolution`, `docmost`), `.env`, `mailserver.env`, `garage.toml`, `backup-auth.yml`, `data/mailserver/config/` (accounts + DKIM), `stirling_configs`, `opencloud_config` and `data/traefik/acme/acme.json`.
-- `latest-blobs.tar.gz.age` — `mail_data`, `mail_state`, `docmost_data`, `garage_meta` (after `/garage meta snapshot`), `garage_data`, `opencloud_data`, `evolution_data`, `n8n_data` and `data/n8n/files`.
+- `latest-critical.tar.gz.age` — Vaultwarden (`sqlite3 .backup` + RSA keys + attachments), PostgreSQL (`pg_dumpall` + per-DB `.dump` files for `n8n`, `evolution`, `docmost`, plus `immich.sql` from `immich-postgres`), `.env`, `mailserver.env`, `garage.toml`, `backup-auth.yml`, `data/mailserver/config/` (accounts + DKIM), `stirling_configs`, `opencloud_config` and `data/traefik/acme/acme.json`.
+- `latest-blobs.tar.gz.age` — `mail_data`, `mail_state`, `docmost_data`, `garage_meta` (after `/garage meta snapshot`), `garage_data`, `opencloud_data`, `immich_data` (`library`, `upload`, `profile`; regenerable `thumbs`, `encoded-video` and redundant `backups` excluded), `evolution_data`, `n8n_data` and `data/n8n/files`.
 - `latest.sha256` — SHA-256 integrity manifest.
 
 ## 1. Generate `age` Key Pair (Keep Private Key Off the VPS)
@@ -88,4 +88,12 @@ make down
 docker run --rm -v <project>_vault_data:/data -v "$(pwd)/restore-tmp/vault:/in:ro" alpine:3.21 \
   sh -c 'rm -rf /data/* && cp -a /in/. /data/'
 make up
+```
+
+Restore Immich PostgreSQL (see [docs/IMMICH_PHOTOS.md](IMMICH_PHOTOS.md) for full media restore and `.immich` marker recreation):
+
+```bash
+docker compose stop immich-server immich-machine-learning
+make restore-immich-db FILE=restore-tmp/db/immich.sql
+docker compose start immich-machine-learning immich-server
 ```

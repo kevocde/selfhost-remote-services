@@ -19,20 +19,21 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS, orchestra
 
 ## Repository Layout
 - `compose.yml` — Root entry point using Compose `include:` to load `stacks/*/compose.yml` and declaring all shared `networks:` and `volumes:`.
-- `stacks/<service>/` — Self-contained service definitions (`traefik`, `database`, `mailserver`, `vaultwarden`, `n8n`, `evolution`, `docmost`, `stirling-pdf`, `garage`, `opencloud`, `backup`).
+- `stacks/<service>/` — Self-contained service definitions (`traefik`, `database`, `mailserver`, `vaultwarden`, `n8n`, `evolution`, `docmost`, `stirling-pdf`, `garage`, `opencloud`, `immich`, `backup`).
 - `stacks/traefik/dynamic/` — Traefik file-provider TLS and middleware configs (`sec-headers`, `sec-headers-sameorigin`, `rate-limit-default`, `rate-limit-strict`, `tailscale-only`, and gitignored `backup-auth.yml`).
-- `Makefile` — Single operational interface for bootstrap, validation, lifecycle, DB/Valkey, mailserver, Garage, OpenCloud, Vaultwarden lock/unlock, and `age`-encrypted backups.
-- `docs/` — Deep-dive guides (`VPS_HARDENING.md`, `OPENCLOUD_CLOUD.md`, `BACKUPS_AND_RESTORE.md`, `STATIC_SITES_GARAGE.md`, plus `stacks/mailserver/README.md`).
+- `Makefile` — Single operational interface for bootstrap, validation, lifecycle, DB/Valkey, mailserver, Garage, OpenCloud, Immich, Vaultwarden lock/unlock, and `age`-encrypted backups.
+- `docs/` — Deep-dive guides (`VPS_HARDENING.md`, `OPENCLOUD_CLOUD.md`, `IMMICH_PHOTOS.md`, `BACKUPS_AND_RESTORE.md`, `STATIC_SITES_GARAGE.md`, plus `stacks/mailserver/README.md`).
 
 ## Architecture & Hardening Conventions
 - **Compose structure:** Declare new networks and named volumes in root `compose.yml`, not inside individual stack files, and include new stacks via `compose.yml`'s `include:` list.
 - **Container hardening baseline:** Every service must include `x-logging: &default-logging` (`json-file`, `max-size: "10m"`, `max-file: "3"`), `restart: unless-stopped`, `cap_drop: [ALL]` (add only minimal `cap_add` when required), `security_opt: [no-new-privileges:true]`, `pids_limit`, `mem_limit`, and a `healthcheck`.
   - Known exception: `stacks/mailserver/compose.yml` intentionally sets `no-new-privileges:false` because Postfix `postdrop` requires SGID elevation.
 - **Traefik & routing:** Traefik runs non-root (`${PUID}:${PGID}`) on internal ports `8000`/`8443` via `socket-proxy` (`exposedbydefault=false`) with Cloudflare DNS-01 wildcard certs (`*.${BASE_DOMAIN}`, `*.sites.${BASE_DOMAIN}`).
-  - Services routed over dedicated Traefik networks (`backup_net`, `garage_net`, `opencloud_net`, `vault_net`, `stirling_net`) must specify `traefik.docker.network=<network>`.
+  - Services routed over dedicated Traefik networks (`backup_net`, `garage_net`, `opencloud_net`, `immich_net`, `vault_net`, `stirling_net`) must specify `traefik.docker.network=<network>`.
   - Admin or sensitive endpoints (`traefik`, `garage-admin`, `backups`) must include `tailscale-only@file` in their middlewares.
   - `mailserver` mounts `../../data/traefik/acme/acme.json:/etc/letsencrypt/acme.json:ro` as a single file (do not mount the parent directory).
 - **Database & cache isolation:** PostgreSQL (`db`) and Valkey (`valkey`, aliased as `redis`) live exclusively on internal `core_backend`. Each Postgres-backed service must get an isolated role/database in `stacks/database/init-db.sh` and matching variables in `.env-example`.
+  - Known exception: `stacks/immich/compose.yml` runs a dedicated VectorChord `immich-postgres` on internal `immich_internal` instead of shared `db`, while sharing `valkey` (`REDIS_DBINDEX=2`) on `core_backend`.
 - **Version pinning:** Pin image versions via `*_VERSION` variables in `.env-example` with matching defaults in `stacks/*/compose.yml`.
 - **Cross-file coupling when adding a stateful stack:** Update `compose.yml` (`include`, `networks`, `volumes`), `.env-example`, `stacks/database/init-db.sh` (if using Postgres), `Makefile` (`backup` target and `validate`/`init` if new config files are added), and `README.md`.
 
@@ -41,7 +42,7 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS, orchestra
 - **Permissions:** Secret files checked by `make validate` must keep `0600` permissions; never weaken `umask 077` in `Makefile`.
 - **Docker socket:** Never mount `/var/run/docker.sock` directly into application containers; only `socket-proxy` mounts it `:ro`.
 - **Vaultwarden:** Keep `VAULT_SIGNUPS_ALLOWED=false` in `.env-example`.
-- **Destructive ops:** Do not execute `make init-force`, `make restore-db`, `make mail-del`, or `make down` against a live environment without explicit user confirmation.
+- **Destructive ops:** Do not execute `make init-force`, `make restore-db`, `make restore-immich-db`, `make mail-del`, or `make down` against a live environment without explicit user confirmation.
 
 ## PR & Commit Guidelines
 - **Trigger:** Before creating branches or commits, read and follow `.agents/workflows/git-changes.md` (branch from `main`, Conventional Commits v1.0.0 for branches and commits, granular commits of ≤ 10 files or < 200 lines, concise human-readable messages without filler or implicit context).
