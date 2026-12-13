@@ -8,11 +8,12 @@ ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
 
 .PHONY: help init init-force validate gen-secret \
         up up-svc down restart restart-svc pull update ps health logs logs-svc stats prune \
-        backup backup-list backup-verify backup-decrypt backup-install-timer restore-db \
+        backup backup-list backup-verify backup-decrypt backup-install-timer restore-db restore-immich-db \
         db-shell db-list valkey-cli valkey-info \
         mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
         garage-init garage-status garage-site-create garage-buckets garage-keys \
         cloud-status cloud-logs cloud-reset-pass cloud-test \
+        immich-status immich-logs immich-users immich-reset-pass immich-test \
         audit vault-unlock vault-lock
 
 help: ## Show available targets grouped by category
@@ -152,6 +153,8 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	N8N_DB="$$($(call ENV_GET,N8N_DB))"; \
 	EVO_DB="$$($(call ENV_GET,EVOLUTION_DB))"; \
 	DOC_DB="$$($(call ENV_GET,DOCMOST_DB))"; \
+	IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
+	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
 	RET="$$($(call ENV_GET,BACKUP_RETENTION_DAYS))"; RET="$${RET:-7}"; \
 	ENV_PROJ="$$($(call ENV_GET,COMPOSE_PROJECT_NAME))"; \
 	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
@@ -164,6 +167,8 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	for d in "$$N8N_DB" "$$EVO_DB" "$$DOC_DB"; do \
 	  $(COMPOSE) exec -T db pg_dump -U "$$PG_USER" -Fc "$$d" > "$$TMP/critical/db/$${d}.dump"; \
 	done; \
+	$(COMPOSE) exec -T immich-postgres pg_dump --clean --if-exists --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" > "$$TMP/critical/db/immich.sql"; \
+	test -s "$$TMP/critical/db/immich.sql" || { echo "ERROR: Immich PostgreSQL backup failed."; exit 1; }; \
 	docker run --rm -v "$${PROJ}_vault_data:/data" -v "$$TMP/critical/vault:/out" alpine:3.21 \
 	  sh -ec 'apk add -q sqlite && sqlite3 /data/db.sqlite3 ".backup /out/db.sqlite3" && for p in /data/rsa_key* /data/attachments /data/sends; do if [ -e "$$p" ]; then cp -a "$$p" /out/; fi; done && chown -R '"$$UID_G"' /out'; \
 	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
@@ -180,10 +185,14 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	  -v "$${PROJ}_garage_meta:/v/garage_meta:ro" \
 	  -v "$${PROJ}_garage_data:/v/garage_data:ro" \
 	  -v "$${PROJ}_opencloud_data:/v/opencloud_data:ro" \
+	  -v "$${PROJ}_immich_data:/v/immich_data:ro" \
 	  -v "$${PROJ}_evolution_data:/v/evolution_data:ro" \
 	  -v "$${PROJ}_n8n_data:/v/n8n_data:ro" \
 	  -v "$(CURDIR)/data/n8n/files:/v/n8n_files:ro" \
-	  alpine:3.21 tar -czf - -C /v . | age -r "$$AGE_PUB" -o "backups/vps-blobs-$${TS}.tar.gz.age"; \
+	  alpine:3.21 tar -czf - -C /v \
+	    --exclude='./immich_data/thumbs' \
+	    --exclude='./immich_data/encoded-video' \
+	    --exclude='./immich_data/backups' . | age -r "$$AGE_PUB" -o "backups/vps-blobs-$${TS}.tar.gz.age"; \
 	chmod 644 "backups/vps-critical-$${TS}.tar.gz.age" "backups/vps-blobs-$${TS}.tar.gz.age"; \
 	ln -sfn "vps-critical-$${TS}.tar.gz.age" backups/latest-critical.tar.gz.age; \
 	ln -sfn "vps-blobs-$${TS}.tar.gz.age" backups/latest-blobs.tar.gz.age; \
@@ -222,6 +231,21 @@ restore-db: ## Restore a PostgreSQL SQL or custom dump (FILE=path, optional DB=n
 	  $(COMPOSE) exec -T db pg_restore -U "$$PG_USER" -d "$(DB)" --clean --if-exists --exit-on-error < "$(FILE)"; \
 	else \
 	  $(COMPOSE) exec -T db psql -v ON_ERROR_STOP=1 -U "$$PG_USER" -d postgres < "$(FILE)"; \
+	fi
+
+restore-immich-db: ## Restore an Immich PostgreSQL dump into immich-postgres (FILE=path.sql[.gz])
+	@test -n "$(FILE)" && test -f "$(FILE)" || { echo "Usage: make restore-immich-db FILE=<immich.sql|immich.sql.gz>"; exit 1; }
+	@IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
+	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
+	read -r -p "Restore $(FILE) into immich-postgres ($$IMMICH_DB)? Stop immich-server first. [y/N] " ans; \
+	[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || exit 1; \
+	if [[ "$(FILE)" == *.gz ]]; then \
+	  gunzip --stdout "$(FILE)" \
+	    | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
+	    | $(COMPOSE) exec -T immich-postgres psql --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" --single-transaction --set ON_ERROR_STOP=on; \
+	else \
+	  sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" "$(FILE)" \
+	    | $(COMPOSE) exec -T immich-postgres psql --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" --single-transaction --set ON_ERROR_STOP=on; \
 	fi
 
 ### Database & Valkey
@@ -334,6 +358,57 @@ cloud-test: ## Run live health, sandbox isolation, OIDC and HTTPS security tests
 	CODE="$$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -u 'invalid:invalid' "$${URL}/remote.php/dav/files/")"; \
 	[ "$$CODE" = "401" ] && echo "PASS: unauthenticated/basic WebDAV rejected (HTTP 401)" || { echo "FAIL: unexpected WebDAV status $$CODE"; exit 1; }; \
 	echo "All OpenCloud checks passed."
+
+### Immich
+
+immich-status: ## Show Immich version, health probes and database size
+	@IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
+	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
+	$(COMPOSE) exec -T immich-server curl -fsS http://127.0.0.1:2283/api/server/version && echo ""; \
+	$(COMPOSE) exec -T immich-server immich-healthcheck && echo "immich-server: OK"; \
+	$(COMPOSE) exec -T immich-machine-learning python3 healthcheck.py && echo "immich-machine-learning: OK"; \
+	$(COMPOSE) exec -T immich-postgres pg_isready --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER"; \
+	$(COMPOSE) exec -T immich-postgres psql -U "$$IMMICH_DB_USER" -d "$$IMMICH_DB" -c \
+	  "SELECT current_database() AS database, pg_size_pretty(pg_database_size(current_database())) AS size;"
+
+immich-logs: ## Show recent Immich server, ML and PostgreSQL logs
+	@$(COMPOSE) logs --tail=100 immich-server immich-machine-learning immich-postgres
+
+immich-users: ## List registered Immich users
+	@$(COMPOSE) exec -T immich-server immich-admin list-users
+
+immich-reset-pass: ## Reset the Immich admin password interactively
+	@$(COMPOSE) exec -it immich-server immich-admin reset-admin-password
+
+immich-test: ## Run live health, isolation and HTTPS security tests for Immich
+	@test -f .env || { echo "ERROR: .env missing. Run 'make init'."; exit 1; }
+	@DOM="$$($(call ENV_GET,BASE_DOMAIN))"; \
+	SUB="$$($(call ENV_GET,IMMICH_SUBDOMAIN))"; SUB="$${SUB:-photos}"; \
+	IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
+	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
+	URL="https://$${SUB}.$${DOM}"; \
+	echo "=== 1. Container Health Probes ==="; \
+	$(COMPOSE) exec -T immich-server immich-healthcheck && echo "PASS: immich-server health"; \
+	$(COMPOSE) exec -T immich-machine-learning python3 healthcheck.py && echo "PASS: immich-machine-learning health"; \
+	$(COMPOSE) exec -T immich-postgres pg_isready --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" && echo "PASS: immich-postgres health"; \
+	echo "=== 2. Network Isolation ==="; \
+	$(COMPOSE) exec -T immich-postgres awk '$$2=="00000000" {exit 1}' /proc/net/route && echo "PASS: immich-postgres has no external default route"; \
+	printf '%s\n' \
+	  'import socket, sys' \
+	  'for h, p in [("immich-postgres", 5432), ("valkey", 6379)]:' \
+	  '  try:' \
+	  '    s = socket.create_connection((h, p), timeout=2); s.close(); sys.exit(1)' \
+	  '  except OSError:' \
+	  '    pass' \
+	  | $(COMPOSE) exec -T immich-machine-learning python3 - && echo "PASS: immich-machine-learning isolated from DB and Valkey"; \
+	echo "=== 3. HTTPS, Security Headers & API Ping ($${URL}) ==="; \
+	HDRS="$$(curl -fsSI --max-time 10 "$${URL}/")"; \
+	grep -iq '^strict-transport-security:' <<<"$$HDRS" && echo "PASS: HSTS header present" || { echo "FAIL: missing HSTS"; exit 1; }; \
+	grep -iq '^x-content-type-options:.*nosniff' <<<"$$HDRS" && echo "PASS: X-Content-Type-Options nosniff" || { echo "FAIL: missing nosniff"; exit 1; }; \
+	grep -iq '^x-frame-options:.*SAMEORIGIN' <<<"$$HDRS" && echo "PASS: X-Frame-Options SAMEORIGIN" || { echo "FAIL: missing X-Frame-Options"; exit 1; }; \
+	PING="$$(curl -fsS --max-time 10 "$${URL}/api/server/ping")"; \
+	grep -q '"pong"' <<<"$$PING" && echo "PASS: /api/server/ping responded pong" || { echo "FAIL: unexpected ping response $$PING"; exit 1; }; \
+	echo "All Immich checks passed."
 
 ### Security & Audit
 
