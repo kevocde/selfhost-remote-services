@@ -13,7 +13,7 @@ ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
         mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
         garage-init garage-status garage-site-create garage-buckets garage-keys \
         cloud-status cloud-logs cloud-reset-pass cloud-test \
-        immich-status immich-logs immich-users immich-reset-pass immich-test \
+        immich-status immich-logs immich-users immich-reset-pass immich-bulk-on immich-bulk-off immich-test \
         audit vault-unlock vault-lock
 
 help: ## Show available targets grouped by category
@@ -361,12 +361,18 @@ cloud-test: ## Run live health, sandbox isolation, OIDC and HTTPS security tests
 
 ### Immich
 
-immich-status: ## Show Immich version, health probes and database size
+immich-status: ## Show Immich version, mode, health probes and database size
 	@IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
 	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
+	WORKERS="$$($(COMPOSE) exec -T immich-server sh -c 'printf "%s" "$${IMMICH_WORKERS_INCLUDE:-all}"')"; \
+	echo "immich-workers: $$WORKERS"; \
 	$(COMPOSE) exec -T immich-server curl -fsS http://127.0.0.1:2283/api/server/version && echo ""; \
 	$(COMPOSE) exec -T immich-server immich-healthcheck && echo "immich-server: OK"; \
-	$(COMPOSE) exec -T immich-machine-learning python3 healthcheck.py && echo "immich-machine-learning: OK"; \
+	if $(COMPOSE) ps --status running --services | grep -qx 'immich-machine-learning'; then \
+	  $(COMPOSE) exec -T immich-machine-learning python3 healthcheck.py && echo "immich-machine-learning: OK"; \
+	else \
+	  echo "immich-machine-learning: STOPPED (bulk mode)"; \
+	fi; \
 	$(COMPOSE) exec -T immich-postgres pg_isready --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER"; \
 	$(COMPOSE) exec -T immich-postgres psql -U "$$IMMICH_DB_USER" -d "$$IMMICH_DB" -c \
 	  "SELECT current_database() AS database, pg_size_pretty(pg_database_size(current_database())) AS size;"
@@ -379,6 +385,17 @@ immich-users: ## List registered Immich users
 
 immich-reset-pass: ## Reset the Immich admin password interactively
 	@$(COMPOSE) exec -it immich-server immich-admin reset-admin-password
+
+immich-bulk-on: ## Minimal API-only mode for large bulk uploads (stops ML and microservices)
+	@$(COMPOSE) stop immich-machine-learning
+	@IMMICH_WORKERS_INCLUDE=api $(COMPOSE) up -d immich-postgres valkey immich-server
+	@echo "Immich BULK UPLOAD mode ENABLED (api worker only, ML stopped)."
+	@echo "Upload with: immich upload --recursive --concurrency 2 <path>"
+	@echo "When finished, run 'make immich-bulk-off' to restore full processing."
+
+immich-bulk-off: ## Restore full Immich mode (api + microservices + machine-learning)
+	@IMMICH_WORKERS_INCLUDE= $(COMPOSE) up -d immich-postgres valkey immich-machine-learning immich-server
+	@echo "Immich FULL mode RESTORED (api + microservices + machine-learning)."
 
 immich-test: ## Run live health, isolation and HTTPS security tests for Immich
 	@test -f .env || { echo "ERROR: .env missing. Run 'make init'."; exit 1; }

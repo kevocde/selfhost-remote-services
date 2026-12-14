@@ -20,7 +20,7 @@ services:
       - no-new-privileges:true
     pids_limit: 256
     shm_size: 256m
-    mem_limit: 1024m
+    mem_limit: 1536m
     logging: *default-logging
     environment:
       POSTGRES_USER: "${IMMICH_DB_USER:-postgres}"
@@ -56,7 +56,8 @@ services:
       MACHINE_LEARNING_WORKERS: "1"
       MACHINE_LEARNING_MODEL_TTL: "300"
       MACHINE_LEARNING_MODEL_TTL_POLL_S: "60"
-      MACHINE_LEARNING_REQUEST_THREADS: "2"
+      MACHINE_LEARNING_MODEL_ARENA: "false"
+      MACHINE_LEARNING_REQUEST_THREADS: "1"
       MACHINE_LEARNING_MODEL_INTER_OP_THREADS: "1"
       MACHINE_LEARNING_MODEL_INTRA_OP_THREADS: "2"
     volumes:
@@ -78,18 +79,19 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 512
-    mem_limit: 1536m
+    mem_limit: 2048m
     logging: *default-logging
     depends_on:
       immich-postgres:
         condition: service_healthy
       valkey:
         condition: service_healthy
-      immich-machine-learning:
-        condition: service_healthy
     environment:
       TZ: "${TIMEZONE}"
       IMMICH_LOG_LEVEL: "warn"
+      IMMICH_WORKERS_INCLUDE: "${IMMICH_WORKERS_INCLUDE:-}"
+      CPU_CORES: "2"
+      VIPS_CONCURRENCY: "2"
       DB_HOSTNAME: "immich-postgres"
       DB_PORT: "5432"
       DB_USERNAME: "${IMMICH_DB_USER:-postgres}"
