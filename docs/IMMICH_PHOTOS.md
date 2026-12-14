@@ -70,7 +70,7 @@ immich upload --recursive --concurrency 2 /path/to/photos
 make immich-bulk-off
 ```
 
-In *Administration → Settings → Job Settings*, keep job concurrency at `1` while draining a large backlog.
+In *Administration → Settings → Job Settings*, keep job concurrency at `1` while draining a large backlog. Traefik's `websecure` entrypoint is configured with `600s` read/write timeouts for large `.mp4` uploads; if you use Cloudflare DNS, keep `photos.<BASE_DOMAIN>` on **DNS only (grey cloud)** to avoid Cloudflare's 100 MB proxy upload limit.
 
 - **Low-RAM tuning:** `MACHINE_LEARNING_MODEL_ARENA=false`, `MACHINE_LEARNING_REQUEST_THREADS=1`, `VIPS_CONCURRENCY=2`, and `CPU_CORES=2` are enabled by default to cap memory spikes. If RAM is still tight, disable Smart Search / Facial Recognition under *Administration → Settings → Machine Learning*.
 - **Large libraries (50k+ assets):** Increase `immich-postgres` `mem_limit` to `2048m` in `stacks/immich/compose.yml`.
