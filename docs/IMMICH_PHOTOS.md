@@ -49,14 +49,30 @@ make immich-test
 ## 4. Operations, Testing & Resource Tuning
 
 ```bash
-make immich-status      # Server version, container health probes and DB disk size
+make immich-status      # Server version, active workers, health probes and DB disk size
 make immich-test        # Live health, network isolation, HTTPS headers and API ping checks
 make immich-logs        # Recent logs for immich-server, ML and immich-postgres
 make immich-users       # List registered Immich accounts
 make immich-reset-pass  # Reset administrator password interactively
+make immich-bulk-on     # Minimal API-only mode for large bulk uploads (stops ML & background workers)
+make immich-bulk-off    # Restore full mode (api + microservices + machine-learning)
 ```
 
-- **Low-RAM tuning:** If your VPS is under heavy memory pressure, disable Smart Search / Facial Recognition under *Administration → Settings → Machine Learning* or lower `mem_limit` once initial indexing completes.
+### Bulk Upload Mode (Large Imports)
+
+When uploading multi-gigabyte photo libraries via `immich` CLI, switch Immich to minimal API-only mode first so thumbnailing, transcoding, and ML inference do not saturate RAM/CPU during ingestion:
+
+```bash
+make immich-bulk-on
+# On your workstation:
+immich upload --recursive --concurrency 2 /path/to/photos
+# Back on the VPS once upload finishes:
+make immich-bulk-off
+```
+
+In *Administration → Settings → Job Settings*, keep job concurrency at `1` while draining a large backlog.
+
+- **Low-RAM tuning:** `MACHINE_LEARNING_MODEL_ARENA=false`, `MACHINE_LEARNING_REQUEST_THREADS=1`, `VIPS_CONCURRENCY=2`, and `CPU_CORES=2` are enabled by default to cap memory spikes. If RAM is still tight, disable Smart Search / Facial Recognition under *Administration → Settings → Machine Learning*.
 - **Large libraries (50k+ assets):** Increase `immich-postgres` `mem_limit` to `2048m` in `stacks/immich/compose.yml`.
 - **Upgrades:** Never change the major PostgreSQL version in `IMMICH_POSTGRES_VERSION` on an existing `immich_postgres_data` volume without dumping and restoring first.
 
