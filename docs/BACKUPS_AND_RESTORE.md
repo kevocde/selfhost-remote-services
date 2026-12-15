@@ -157,3 +157,25 @@ docker compose stop immich-server immich-machine-learning
 make restore-immich-db FILE=restore-tmp/db/immich.sql
 docker compose start immich-machine-learning immich-server
 ```
+
+### Offline Recovery Directly from the Backup Folder (If the Backup Server Fails)
+
+`restic/rest-server` stores a standard `restic` repository directory on disk (`<BACKUP_SERVER_DATA_DIR>/<BACKUP_SERVER_USER>`, e.g., `/mnt/backups/<host>/vps`). If your backup PC/NAS OS or Docker fails but you still have the drive/folder, you do **not** need `restic-server` or Tailscale—only the folder and **`BACKUP_RESTIC_PASSWORD`**:
+
+```bash
+# 1. List available snapshots directly from the local disk/folder
+docker run --rm -it \
+  -v /path/to/backup-repo/vps:/repo:ro \
+  restic/restic:0.20.0 -r /repo snapshots
+
+# 2. Restore everything (or a directory subpath such as latest:/backup/critical)
+mkdir -p restore-tmp
+docker run --rm -it \
+  -v /path/to/backup-repo/vps:/repo:ro \
+  -v "$PWD/restore-tmp:/restore" \
+  restic/restic:0.20.0 -r /repo restore latest --target /restore
+```
+
+*(If `restic` is installed natively on the recovery machine, you can run `restic -r /path/to/backup-repo/vps restore latest --target ./restore-tmp` directly without Docker.)*
+
+If the backup drive itself fails while the VPS is still healthy, attach a replacement drive on a backup host, run `make up-backup-server`, update `BACKUP_RESTIC_REPO` in the VPS `.env` if the address/password changed, and run `make backup-init && make backup` to rebuild the off-site repository.
