@@ -53,12 +53,83 @@ sudo make backup-install-timer
 
 ## 4. Disaster Recovery
 
-Restore either the entire latest snapshot or a specific subpath into private `restore-tmp/` (`0700`):
+Every `restic` snapshot is a complete point-in-time view of the VPS (even though daily uploads are incremental). You never need to chain multiple backups—restoring `latest` (or any snapshot ID from `make backup-list`) reconstructs the full system.
+
+### Full Recovery on a Fresh VPS (Bare-Metal Runbook)
+
+Prerequisites saved off-site (e.g., in Vaultwarden or your backup PC/NAS): **`BACKUP_RESTIC_PASSWORD`** and **`BACKUP_RESTIC_REPO`** (re-printable on your backup PC/NAS via `make backup-server-init`).
+
+1. **Prepare the new VPS** (Docker + Tailscale connected to the same tailnet as your backup PC/NAS) and clone the repo:
+
+   ```bash
+   git clone <repo-url> && cd selfhost-remote-services
+   ```
+
+2. **Bootstrap a minimal `.env` (`0600`) and restore the full snapshot** into private `restore-tmp/` (`0700`):
+
+   ```bash
+   (umask 077; printf 'BACKUP_RESTIC_REPO=%s\nBACKUP_RESTIC_PASSWORD=%s\n' '<REPO_URL>' '<RESTIC_PASSWORD>' > .env)
+   make backup-restore SNAP=latest
+   ```
+
+3. **Restore configuration files, secrets (`0600`), and host bind-mounts:**
+
+   ```bash
+   cp -a restore-tmp/backup/critical/config/.env .env
+   cp -a restore-tmp/backup/critical/config/mailserver.env stacks/mailserver/mailserver.env
+   cp -a restore-tmp/backup/critical/config/garage.toml stacks/garage/garage.toml
+   mkdir -p data/traefik/acme data/mailserver/config data/n8n/files
+   cp -a restore-tmp/backup/critical/config/acme.json data/traefik/acme/acme.json
+   chmod 600 .env stacks/mailserver/mailserver.env data/traefik/acme/acme.json
+   tar -xzf restore-tmp/backup/critical/mailserver_config.tar.gz -C data/mailserver/config
+   cp -a restore-tmp/backup/data/n8n_files/. data/n8n/files/
+   ```
+
+4. **Start only PostgreSQL containers and restore both databases before starting apps:**
+
+   ```bash
+   docker compose up -d db immich-postgres
+   make restore-db FILE=restore-tmp/backup/critical/db/all.sql
+   make restore-immich-db FILE=restore-tmp/backup/critical/db/immich.sql
+   ```
+
+5. **Restore all Docker named volumes** (including OpenCloud `1000:1000` ownership and Immich `.immich` markers):
+
+   ```bash
+   PROJ="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+
+   # Vaultwarden & service configs
+   docker run --rm -v "${PROJ}_vault_data:/out" -v "$PWD/restore-tmp/backup/critical/vault:/in:ro" alpine:3.21 sh -ec 'cp -a /in/. /out/'
+   docker run --rm -v "${PROJ}_stirling_configs:/out" -v "$PWD/restore-tmp/backup/critical:/in:ro" alpine:3.21 tar -xzf /in/stirling_configs.tar.gz -C /out
+   docker run --rm -v "${PROJ}_opencloud_config:/out" -v "$PWD/restore-tmp/backup/critical:/in:ro" alpine:3.21 sh -ec 'tar -xzf /in/opencloud_config.tar.gz -C /out && chown -R 1000:1000 /out'
+
+   # Data volumes
+   docker run --rm -v "${PROJ}_opencloud_data:/out" -v "$PWD/restore-tmp/backup/data/opencloud_data:/in:ro" alpine:3.21 sh -ec 'cp -a /in/. /out/ && chown -R 1000:1000 /out'
+   for v in mail_data mail_state docmost_data garage_meta garage_data evolution_data n8n_data; do
+     docker run --rm -v "${PROJ}_${v}:/out" -v "$PWD/restore-tmp/backup/data/${v}:/in:ro" alpine:3.21 sh -ec 'cp -a /in/. /out/'
+   done
+
+   # Immich media + recreate excluded directories with required .immich markers
+   docker run --rm -v "${PROJ}_immich_data:/out" -v "$PWD/restore-tmp/backup/data/immich_data:/in:ro" alpine:3.21 \
+     sh -ec 'cp -a /in/. /out/ && mkdir -p /out/thumbs /out/encoded-video /out/backups && touch /out/thumbs/.immich /out/encoded-video/.immich /out/backups/.immich'
+   ```
+
+6. **Validate, start all stacks, switch DNS, and clean up `restore-tmp/`:**
+
+   ```bash
+   make validate && make up && make health
+   rm -rf restore-tmp/
+   sudo make backup-install-timer
+   ```
+
+   Point Cloudflare DNS records to the new VPS IP, and in Immich (*Administration → Job Queues*) run missing thumbnail and video transcoding jobs.
+
+### Partial / Single-Service Restore
+
+`SUBPATH` must be a **directory** inside the snapshot (e.g., `/backup/critical` or `/backup/data/immich_data`):
 
 ```bash
 make backup-restore SUBPATH=/backup/critical
-# Or full restore (critical + all data volumes):
-make backup-restore SNAP=latest
 ```
 
 Restore shared PostgreSQL (stop dependent services first):
@@ -79,7 +150,7 @@ docker run --rm -v <project>_vault_data:/data -v "$(pwd)/restore-tmp/vault:/in:r
 make up
 ```
 
-Restore Immich PostgreSQL (see [docs/IMMICH_PHOTOS.md](IMMICH_PHOTOS.md) for full media restore and `.immich` marker recreation):
+Restore Immich PostgreSQL (see [docs/IMMICH_PHOTOS.md](IMMICH_PHOTOS.md) for media restore and `.immich` markers):
 
 ```bash
 docker compose stop immich-server immich-machine-learning

@@ -5,8 +5,8 @@ SHELL := /usr/bin/env bash
 COMPOSE := docker compose
 BACKUP_COMPOSE := docker compose -f stacks/backup/compose.yml --env-file stacks/backup/.env
 DEFAULT_PROJECT := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
-ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
-BACKUP_ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' stacks/backup/.env
+ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); gsub(/^["'\'']|["'\'']$$/,""); print; exit}' .env
+BACKUP_ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); gsub(/^["'\'']|["'\'']$$/,""); print; exit}' stacks/backup/.env
 
 define RESTIC_SETUP
 RESTIC_VER="$$($(call ENV_GET,RESTIC_VERSION))"; RESTIC_VER="$${RESTIC_VER:-0.20.0}"; \
@@ -216,7 +216,7 @@ backup-stats: ## Show deduplicated storage size of the remote restic repository
 	@$(RESTIC_SETUP); \
 	docker run "$${RESTIC_DOCKER_ARGS[@]}" "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" stats --mode raw-data
 
-backup-restore: ## Restore a snapshot into private restore-tmp/ ([SNAP=latest] [SUBPATH=/backup/critical])
+backup-restore: ## Restore a snapshot or directory subpath into private restore-tmp/ ([SNAP=latest] [SUBPATH=/backup/critical])
 	@$(RESTIC_SETUP); \
 	SNAP_ID="$(or $(SNAP),latest)"; \
 	TARGET_SPEC="$${SNAP_ID}"; \
@@ -307,6 +307,8 @@ backup-server-init: ## Initialize standalone restic-server config, htpasswd and 
 
 up-backup-server: ## Start standalone append-only restic backup server on this PC/NAS (auto-initializes)
 	@if [ ! -f stacks/backup/.env ] || [ ! -f stacks/backup/htpasswd ]; then $(MAKE) backup-server-init; fi
+	@DATA_DIR="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_DATA_DIR))"; DATA_DIR="$${DATA_DIR:-../../backups-repo}"; \
+	mkdir -p "$$(cd stacks/backup && realpath -m "$$DATA_DIR")"
 	@$(BACKUP_COMPOSE) up -d --remove-orphans
 	@$(BACKUP_COMPOSE) ps
 
@@ -328,7 +330,8 @@ backup-server-prune: ## Apply retention policy and prune old snapshots locally o
 	test -d "$$DATA_PATH/$$USER_VAL" || { echo "ERROR: Repo directory not found: $$DATA_PATH/$$USER_VAL"; exit 1; }; \
 	read -r -s -p "Enter VPS BACKUP_RESTIC_PASSWORD to prune $$DATA_PATH/$$USER_VAL: " RESTIC_PASSWORD; echo ""; \
 	export RESTIC_PASSWORD; \
-	docker run --rm -u "$$(id -u):$$(id -g)" -e RESTIC_PASSWORD -e RESTIC_CACHE_DIR=/tmp/restic-cache -v "$$DATA_PATH/$$USER_VAL:/repo" \
+	PRUNE_TTY=(); if [ -t 1 ]; then PRUNE_TTY=(-t -e RESTIC_PROGRESS_FPS=1); fi; \
+	docker run --rm "$${PRUNE_TTY[@]}" -u "$$(id -u):$$(id -g)" -e RESTIC_PASSWORD -e RESTIC_CACHE_DIR=/tmp/restic-cache -v "$$DATA_PATH/$$USER_VAL:/repo" \
 	  "restic/restic:$${RESTIC_VER}" -r /repo forget --keep-daily "$$D" --keep-weekly "$$W" --keep-monthly "$$M" --prune
 
 ### Database & Valkey

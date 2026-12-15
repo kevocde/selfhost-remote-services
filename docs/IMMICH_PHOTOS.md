@@ -84,7 +84,8 @@ To perform a full disaster recovery on a clean host or reset volumes:
 
 ```bash
 docker compose stop immich-server immich-machine-learning immich-postgres
-make backup-restore SUBPATH=/backup/critical/db/immich.sql
+rm -rf restore-tmp
+make backup-restore SUBPATH=/backup/critical/db
 make backup-restore SUBPATH=/backup/data/immich_data
 
 # 1. Reset immich_postgres_data if an initialized DB already exists, then start only immich-postgres

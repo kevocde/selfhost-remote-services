@@ -68,11 +68,13 @@ To restore both volumes consistently, stop OpenCloud first:
 
 ```bash
 docker compose stop opencloud opencloud-thumbnails
-make backup-restore SUBPATH=/backup/critical/opencloud_config.tar.gz
-make backup-restore SUBPATH=/backup/data/opencloud_data
+rm -rf restore-tmp
+make backup-restore SUBPATH=/backup/critical
 docker run --rm -v <project>_opencloud_config:/cfg -v "$(pwd)/restore-tmp:/in:ro" alpine:3.21 \
   sh -ec 'rm -rf /cfg/* && tar -xzf /in/opencloud_config.tar.gz -C /cfg && chown -R 1000:1000 /cfg'
+rm -rf restore-tmp
+make backup-restore SUBPATH=/backup/data/opencloud_data
 docker run --rm -v <project>_opencloud_data:/data -v "$(pwd)/restore-tmp:/in:ro" alpine:3.21 \
-  sh -ec 'rm -rf /data/* && find /in -mindepth 1 -maxdepth 1 ! -name opencloud_config.tar.gz -exec cp -a {} /data/ \; && chown -R 1000:1000 /data'
+  sh -ec 'rm -rf /data/* && cp -a /in/. /data/ && chown -R 1000:1000 /data'
 docker compose start opencloud-thumbnails opencloud
 ```
