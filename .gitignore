@@ -1,12 +1,14 @@
 **/.env
 stacks/mailserver/mailserver.env
 stacks/garage/garage.toml
+stacks/backup/htpasswd
 stacks/traefik/dynamic/backup-auth.yml
 !**/*-example
 !**/*.example
 
 data/
 backups/
+backups-repo/
 restore-tmp/
 
 *.key

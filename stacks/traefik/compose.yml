@@ -112,7 +112,6 @@ services:
     networks:
       - proxy
       - socket_proxy
-      - backup_net
       - garage_net
       - vault_net
       - stirling_net

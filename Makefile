@@ -3,12 +3,33 @@ SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
 COMPOSE := docker compose
+BACKUP_COMPOSE := docker compose -f stacks/backup/compose.yml --env-file stacks/backup/.env
 DEFAULT_PROJECT := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
 ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
+BACKUP_ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' stacks/backup/.env
+
+define RESTIC_SETUP
+RESTIC_VER="$$($(call ENV_GET,RESTIC_VERSION))"; RESTIC_VER="$${RESTIC_VER:-0.20.0}"; \
+RESTIC_REPOSITORY="$$($(call ENV_GET,BACKUP_RESTIC_REPO))"; \
+RESTIC_PASSWORD="$$($(call ENV_GET,BACKUP_RESTIC_PASSWORD))"; \
+AWS_ACCESS_KEY_ID="$$($(call ENV_GET,BACKUP_S3_ACCESS_KEY))"; \
+AWS_SECRET_ACCESS_KEY="$$($(call ENV_GET,BACKUP_S3_SECRET_KEY))"; \
+SFTP_KEY="$$($(call ENV_GET,BACKUP_SFTP_KEY_FILE))"; \
+ENV_PROJ="$$($(call ENV_GET,COMPOSE_PROJECT_NAME))"; \
+PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
+test -n "$$RESTIC_REPOSITORY" && [ "$$RESTIC_REPOSITORY" != "FILL_ME" ] || { echo "ERROR: Set BACKUP_RESTIC_REPO in .env"; exit 1; }; \
+test -n "$$RESTIC_PASSWORD" && [ "$$RESTIC_PASSWORD" != "CHANGE_ME" ] || { echo "ERROR: Set BACKUP_RESTIC_PASSWORD in .env"; exit 1; }; \
+export RESTIC_REPOSITORY RESTIC_PASSWORD; \
+RESTIC_DOCKER_ARGS=(--rm --network host -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -v "$${PROJ}_restic_cache:/root/.cache/restic"); \
+if [ -n "$$AWS_ACCESS_KEY_ID" ]; then export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; RESTIC_DOCKER_ARGS+=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY); fi; \
+RESTIC_EXTRA_OPTS=(); \
+if [ -n "$$SFTP_KEY" ]; then test -f "$$SFTP_KEY" || { echo "ERROR: BACKUP_SFTP_KEY_FILE not found: $$SFTP_KEY"; exit 1; }; RESTIC_DOCKER_ARGS+=(-v "$$SFTP_KEY:/root/.ssh/id_backup:ro"); RESTIC_EXTRA_OPTS+=(-o 'sftp.args=-i /root/.ssh/id_backup -o StrictHostKeyChecking=accept-new'); fi
+endef
 
 .PHONY: help init init-force validate gen-secret \
         up up-svc down restart restart-svc pull update ps health logs logs-svc stats prune \
-        backup backup-list backup-verify backup-decrypt backup-install-timer restore-db restore-immich-db \
+        backup-init backup backup-list backup-verify backup-stats backup-restore backup-install-timer restore-db restore-immich-db \
+        backup-server-init up-backup-server down-backup-server backup-server-logs backup-server-prune \
         db-shell db-list valkey-cli valkey-info \
         mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
         garage-init garage-status garage-site-create garage-buckets garage-keys \
@@ -23,10 +44,9 @@ help: ## Show available targets grouped by category
 
 ### Bootstrap & Validation
 
-init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-auth and data dirs
-	@mkdir -p data/mailserver/config data/n8n/files backups
+init: ## Generate .env with random secrets, mailserver.env, garage.toml and data dirs
+	@mkdir -p data/mailserver/config data/n8n/files
 	@(umask 077; mkdir -p data/traefik/acme && touch data/traefik/acme/acme.json)
-	@chmod 755 backups
 	@if [ ! -f .env ]; then \
 	  HOST_UID="$$(id -u)"; HOST_GID="$$(id -g)"; \
 	  (umask 077; awk -v u="$$HOST_UID" -v g="$$HOST_GID" 'BEGIN{srand()} { \
@@ -42,7 +62,7 @@ init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-
 	    } \
 	    print line; \
 	  }' .env-example > .env); \
-	  echo "Created .env (0600, PUID=$$HOST_UID PGID=$$HOST_GID). Edit BASE_DOMAIN, SSL_EMAIL, TIMEZONE, SMTP_PASS and BACKUP_AGE_PUBLIC_KEY."; \
+	  echo "Created .env (0600, PUID=$$HOST_UID PGID=$$HOST_GID). Edit BASE_DOMAIN, SSL_EMAIL, CF_DNS_API_TOKEN, TIMEZONE, SMTP_PASS and BACKUP_RESTIC_REPO."; \
 	else \
 	  echo ".env already exists (use 'make init-force' to regenerate)."; \
 	fi
@@ -54,29 +74,15 @@ init: ## Generate .env with random secrets, mailserver.env, garage.toml, backup-
 	  cp stacks/garage/garage.toml-example stacks/garage/garage.toml; \
 	  echo "Created stacks/garage/garage.toml. Set root_domain values to your BASE_DOMAIN."; \
 	fi
-	@if [ ! -f stacks/traefik/dynamic/backup-auth.yml ]; then \
-	  USER_VAL="$$($(call ENV_GET,BACKUP_HTTP_USER))"; \
-	  PASS_VAL="$$($(call ENV_GET,BACKUP_HTTP_PASS))"; \
-	  if command -v htpasswd >/dev/null 2>&1; then \
-	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | htpasswd -niB "$$USER_VAL")"; \
-	  elif docker info >/dev/null 2>&1; then \
-	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | docker run --rm -i httpd:2.4-alpine htpasswd -niB "$$USER_VAL")"; \
-	  else \
-	    echo "WARN: Install apache2-utils (htpasswd) or start Docker, then re-run 'make init' to generate backup-auth.yml."; \
-	    exit 0; \
-	  fi; \
-	  (umask 077; printf 'http:\n  middlewares:\n    backup-auth:\n      basicAuth:\n        users:\n          - "%s"\n' "$$ENTRY" > stacks/traefik/dynamic/backup-auth.yml); \
-	  echo "Created stacks/traefik/dynamic/backup-auth.yml (0600, bcrypt)."; \
-	fi
 
-init-force: ## Regenerate .env and backup-auth.yml after confirmation
-	@read -r -p "Overwrite .env and backup-auth.yml with new secrets? [y/N] " ans; \
+init-force: ## Regenerate .env after confirmation
+	@read -r -p "Overwrite .env with new secrets? [y/N] " ans; \
 	[ "$$ans" = "y" ] || [ "$$ans" = "Y" ] || exit 1; \
-	rm -f .env stacks/traefik/dynamic/backup-auth.yml
+	rm -f .env
 	@$(MAKE) init
 
 validate: ## Validate Compose config, Garage TOML, init-db.sh, permissions and placeholders
-	@for f in .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json; do \
+	@for f in .env stacks/mailserver/mailserver.env data/traefik/acme/acme.json; do \
 	  test -f "$$f" || { echo "ERROR: $$f missing. Run 'make init'."; exit 1; }; \
 	  PERM="$$(stat -c '%a' "$$f")"; [ "$$PERM" = "600" ] || { echo "ERROR: $$f mode is $$PERM (expected 600)."; exit 1; }; \
 	done
@@ -144,25 +150,24 @@ prune: ## Remove unused images and build cache (preserves all volumes)
 	@docker image prune -f
 	@docker builder prune -f
 
-### Backups & Restore
+### Backups & Restore (Zero Local Retention via Restic)
 
-backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and SHA-256
-	@command -v age >/dev/null 2>&1 || { echo "ERROR: 'age' not installed (sudo apt install -y age)."; exit 1; }
-	@AGE_PUB="$$($(call ENV_GET,BACKUP_AGE_PUBLIC_KEY))"; \
+backup-init: ## Initialize the remote restic backup repository once
+	@$(RESTIC_SETUP); \
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" init
+
+backup: ## Stream hot DB/config dumps + data volumes directly to remote restic repo (0 B retained on VPS)
+	@$(RESTIC_SETUP); \
+	DOM="$$($(call ENV_GET,BASE_DOMAIN))"; DOM="$${DOM:-vps}"; \
 	PG_USER="$$($(call ENV_GET,POSTGRES_USER))"; \
 	N8N_DB="$$($(call ENV_GET,N8N_DB))"; \
 	EVO_DB="$$($(call ENV_GET,EVOLUTION_DB))"; \
 	DOC_DB="$$($(call ENV_GET,DOCMOST_DB))"; \
 	IMMICH_DB_USER="$$($(call ENV_GET,IMMICH_DB_USER))"; IMMICH_DB_USER="$${IMMICH_DB_USER:-postgres}"; \
 	IMMICH_DB="$$($(call ENV_GET,IMMICH_DB_NAME))"; IMMICH_DB="$${IMMICH_DB:-immich}"; \
-	RET="$$($(call ENV_GET,BACKUP_RETENTION_DAYS))"; RET="$${RET:-7}"; \
-	ENV_PROJ="$$($(call ENV_GET,COMPOSE_PROJECT_NAME))"; \
-	PROJ="$${COMPOSE_PROJECT_NAME:-$${ENV_PROJ:-$(DEFAULT_PROJECT)}}"; \
 	UID_G="$$(id -u):$$(id -g)"; \
-	test -n "$$AGE_PUB" && [[ "$$AGE_PUB" == age1* ]] || { echo "ERROR: Set valid BACKUP_AGE_PUBLIC_KEY=age1... in .env"; exit 1; }; \
-	TS="$$(date +%Y%m%d-%H%M%S)"; \
 	TMP="$$(mktemp -d)"; chmod 700 "$$TMP"; trap 'rm -rf "$$TMP"' EXIT; \
-	mkdir -p "$$TMP/critical/db" "$$TMP/critical/vault" "$$TMP/critical/config" backups; \
+	mkdir -p "$$TMP/critical/db" "$$TMP/critical/vault" "$$TMP/critical/config"; \
 	$(COMPOSE) exec -T db pg_dumpall -U "$$PG_USER" --clean --if-exists > "$$TMP/critical/db/all.sql"; \
 	for d in "$$N8N_DB" "$$EVO_DB" "$$DOC_DB"; do \
 	  $(COMPOSE) exec -T db pg_dump -U "$$PG_USER" -Fc "$$d" > "$$TMP/critical/db/$${d}.dump"; \
@@ -172,47 +177,53 @@ backup: ## Create age-encrypted critical + blobs snapshots, latest symlinks and 
 	docker run --rm -v "$${PROJ}_vault_data:/data" -v "$$TMP/critical/vault:/out" alpine:3.21 \
 	  sh -ec 'apk add -q sqlite && sqlite3 /data/db.sqlite3 ".backup /out/db.sqlite3" && for p in /data/rsa_key* /data/attachments /data/sends; do if [ -e "$$p" ]; then cp -a "$$p" /out/; fi; done && chown -R '"$$UID_G"' /out'; \
 	test -s "$$TMP/critical/vault/db.sqlite3" || { echo "ERROR: Vaultwarden SQLite backup failed."; exit 1; }; \
-	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml stacks/traefik/dynamic/backup-auth.yml "$$TMP/critical/config/" 2>/dev/null || true; \
+	cp -a .env stacks/mailserver/mailserver.env stacks/garage/garage.toml "$$TMP/critical/config/" 2>/dev/null || true; \
 	[ -f data/traefik/acme/acme.json ] && cp -a data/traefik/acme/acme.json "$$TMP/critical/config/acme.json"; \
 	docker run --rm -v "$${PROJ}_stirling_configs:/s:ro" -v "$(CURDIR)/data/mailserver/config:/m:ro" -v "$${PROJ}_opencloud_config:/oc:ro" -v "$$TMP/critical:/out" alpine:3.21 \
 	  sh -ec 'tar -czf /out/stirling_configs.tar.gz -C /s . && tar -czf /out/mailserver_config.tar.gz -C /m . && tar -czf /out/opencloud_config.tar.gz -C /oc . && chown '"$$UID_G"' /out/stirling_configs.tar.gz /out/mailserver_config.tar.gz /out/opencloud_config.tar.gz'; \
-	tar -czf - -C "$$TMP/critical" . | age -r "$$AGE_PUB" -o "backups/vps-critical-$${TS}.tar.gz.age"; \
 	docker exec garage /garage meta snapshot >/dev/null 2>&1 || true; \
-	docker run --rm \
-	  -v "$${PROJ}_mail_data:/v/mail_data:ro" \
-	  -v "$${PROJ}_mail_state:/v/mail_state:ro" \
-	  -v "$${PROJ}_docmost_data:/v/docmost_data:ro" \
-	  -v "$${PROJ}_garage_meta:/v/garage_meta:ro" \
-	  -v "$${PROJ}_garage_data:/v/garage_data:ro" \
-	  -v "$${PROJ}_opencloud_data:/v/opencloud_data:ro" \
-	  -v "$${PROJ}_immich_data:/v/immich_data:ro" \
-	  -v "$${PROJ}_evolution_data:/v/evolution_data:ro" \
-	  -v "$${PROJ}_n8n_data:/v/n8n_data:ro" \
-	  -v "$(CURDIR)/data/n8n/files:/v/n8n_files:ro" \
-	  alpine:3.21 tar -czf - -C /v \
-	    --exclude='./immich_data/thumbs' \
-	    --exclude='./immich_data/encoded-video' \
-	    --exclude='./immich_data/backups' . | age -r "$$AGE_PUB" -o "backups/vps-blobs-$${TS}.tar.gz.age"; \
-	chmod 644 "backups/vps-critical-$${TS}.tar.gz.age" "backups/vps-blobs-$${TS}.tar.gz.age"; \
-	ln -sfn "vps-critical-$${TS}.tar.gz.age" backups/latest-critical.tar.gz.age; \
-	ln -sfn "vps-blobs-$${TS}.tar.gz.age" backups/latest-blobs.tar.gz.age; \
-	(cd backups && sha256sum latest-critical.tar.gz.age latest-blobs.tar.gz.age > latest.sha256 && chmod 644 latest.sha256); \
-	find backups -maxdepth 1 -name 'vps-*.tar.gz.age' -mtime +"$$RET" -delete; \
-	echo "Backup completed: backups/vps-{critical,blobs}-$${TS}.tar.gz.age"
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" \
+	  -v "$$TMP/critical:/backup/critical:ro" \
+	  -v "$${PROJ}_mail_data:/backup/data/mail_data:ro" \
+	  -v "$${PROJ}_mail_state:/backup/data/mail_state:ro" \
+	  -v "$${PROJ}_docmost_data:/backup/data/docmost_data:ro" \
+	  -v "$${PROJ}_garage_meta:/backup/data/garage_meta:ro" \
+	  -v "$${PROJ}_garage_data:/backup/data/garage_data:ro" \
+	  -v "$${PROJ}_opencloud_data:/backup/data/opencloud_data:ro" \
+	  -v "$${PROJ}_immich_data:/backup/data/immich_data:ro" \
+	  -v "$${PROJ}_evolution_data:/backup/data/evolution_data:ro" \
+	  -v "$${PROJ}_n8n_data:/backup/data/n8n_data:ro" \
+	  -v "$(CURDIR)/data/n8n/files:/backup/data/n8n_files:ro" \
+	  "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" backup \
+	    --host "$$DOM" --tag vps \
+	    --exclude '/backup/data/immich_data/thumbs' \
+	    --exclude '/backup/data/immich_data/encoded-video' \
+	    --exclude '/backup/data/immich_data/backups' \
+	    /backup/critical /backup/data; \
+	echo "Off-site restic backup completed (0 B retained locally on VPS)."
 
-backup-list: ## List encrypted backups and sizes
-	@ls -lh backups/ 2>/dev/null || echo "No backups found."
+backup-list: ## List snapshots stored in the remote restic repository
+	@$(RESTIC_SETUP); \
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" snapshots
 
-backup-verify: ## Verify SHA-256 integrity of latest backups
-	@(cd backups && sha256sum -c latest.sha256)
+backup-verify: ## Verify integrity of the remote restic repository
+	@$(RESTIC_SETUP); \
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" check
 
-backup-decrypt: ## Decrypt archive into private restore-tmp/ (FILE=backups/file.tar.gz.age KEY=/path/key.txt)
-	@test -n "$(FILE)" && [[ "$(FILE)" == *.age ]] && test -f "$(FILE)" || { echo "Usage: make backup-decrypt FILE=<path.tar.gz.age> KEY=<age-secret-key-file>"; exit 1; }
-	@test -n "$(KEY)" && test -f "$(KEY)" || { echo "ERROR: Provide KEY=<age-secret-key-file>"; exit 1; }
-	@(umask 077; mkdir -p restore-tmp; chmod 700 restore-tmp; \
-	  OUT="restore-tmp/$$(basename "$(FILE:.age=)")"; \
-	  age -d -i "$(KEY)" -o "$$OUT" "$(FILE)"; \
-	  echo "Decrypted safely outside webroot to $$OUT (0600)")
+backup-stats: ## Show deduplicated storage size of the remote restic repository
+	@$(RESTIC_SETUP); \
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" stats --mode raw-data
+
+backup-restore: ## Restore a snapshot into private restore-tmp/ ([SNAP=latest] [SUBPATH=/backup/critical])
+	@$(RESTIC_SETUP); \
+	SNAP_ID="$(or $(SNAP),latest)"; \
+	TARGET_SPEC="$${SNAP_ID}"; \
+	if [ -n "$(SUBPATH)" ]; then TARGET_SPEC="$${SNAP_ID}:$(SUBPATH)"; fi; \
+	(umask 077; mkdir -p restore-tmp && chmod 700 restore-tmp); \
+	docker run "$${RESTIC_DOCKER_ARGS[@]}" -v "$(CURDIR)/restore-tmp:/restore" \
+	  "restic/restic:$${RESTIC_VER}" "$${RESTIC_EXTRA_OPTS[@]}" restore "$$TARGET_SPEC" --target /restore; \
+	docker run --rm -v "$(CURDIR)/restore-tmp:/restore" alpine:3.21 chown -R "$$(id -u):$$(id -g)" /restore; \
+	echo "Restored $$TARGET_SPEC into restore-tmp/ (0700)."
 
 backup-install-timer: ## Install daily 03:30 AM systemd timer running as repo owner (run with sudo)
 	@OWNER="$$(stat -c '%U' "$(CURDIR)")"; GROUP="$$(stat -c '%G' "$(CURDIR)")"; \
@@ -247,6 +258,76 @@ restore-immich-db: ## Restore an Immich PostgreSQL dump into immich-postgres (FI
 	  sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" "$(FILE)" \
 	    | $(COMPOSE) exec -T immich-postgres psql --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" --single-transaction --set ON_ERROR_STOP=on; \
 	fi
+
+### Optional Backup Server (PC / NAS)
+
+backup-server-init: ## Initialize standalone restic-server config, htpasswd and data dir on backup host
+	@if [ ! -f stacks/backup/.env ]; then \
+	  HOST_UID="$$(id -u)"; HOST_GID="$$(id -g)"; \
+	  TS_IP="$$(command -v tailscale >/dev/null 2>&1 && tailscale ip -4 2>/dev/null | head -n1 || true)"; \
+	  BIND_IP="$${TS_IP:-0.0.0.0}"; \
+	  (umask 077; awk -v u="$$HOST_UID" -v g="$$HOST_GID" -v b="$$BIND_IP" 'BEGIN{srand()} { \
+	    line=$$0; \
+	    if (line ~ /^PUID=/) { line="PUID=" u; } \
+	    else if (line ~ /^PGID=/) { line="PGID=" g; } \
+	    else if (line ~ /^BACKUP_SERVER_BIND=/) { line="BACKUP_SERVER_BIND=" b; } \
+	    else if (line ~ /=CHANGE_ME$$/) { \
+	      "openssl rand -hex 24" | getline s; close("openssl rand -hex 24"); \
+	      sub(/CHANGE_ME/, s, line); \
+	    } \
+	    print line; \
+	  }' stacks/backup/.env-example > stacks/backup/.env); \
+	  echo "Created stacks/backup/.env (0600, PUID=$$HOST_UID PGID=$$HOST_GID, BIND=$$BIND_IP)."; \
+	  [ "$$BIND_IP" != "0.0.0.0" ] || echo "WARN: Tailscale IP not auto-detected; restrict BACKUP_SERVER_BIND in stacks/backup/.env to your Tailscale/LAN IP."; \
+	else \
+	  echo "stacks/backup/.env already exists."; \
+	fi
+	@USER_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_USER))"; USER_VAL="$${USER_VAL:-vps}"; \
+	PASS_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_PASS))"; \
+	BIND_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_BIND))"; \
+	PORT_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_PORT))"; PORT_VAL="$${PORT_VAL:-8000}"; \
+	RS_VER="$$($(call BACKUP_ENV_GET,REST_SERVER_VERSION))"; RS_VER="$${RS_VER:-0.15.0}"; \
+	DATA_DIR="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_DATA_DIR))"; DATA_DIR="$${DATA_DIR:-../../backups-repo}"; \
+	DATA_PATH="$$(cd stacks/backup && realpath -m "$$DATA_DIR")"; \
+	mkdir -p "$$DATA_PATH"; \
+	if [ ! -f stacks/backup/htpasswd ]; then \
+	  if command -v htpasswd >/dev/null 2>&1; then \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | htpasswd -niB "$$USER_VAL")"; \
+	  else \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | docker run --rm -i "restic/rest-server:$${RS_VER}" htpasswd -niB "$$USER_VAL")"; \
+	  fi; \
+	  (umask 077; printf '%s\n' "$$ENTRY" > stacks/backup/htpasswd); \
+	  echo "Created stacks/backup/htpasswd (0600, bcrypt)."; \
+	fi; \
+	HOST_HINT="$$BIND_VAL"; [ "$$HOST_HINT" != "0.0.0.0" ] || HOST_HINT="<BACKUP_SERVER_TAILSCALE_OR_LAN_IP>"; \
+	echo "Data directory: $$DATA_PATH"; \
+	echo "Set this on your VPS .env: BACKUP_RESTIC_REPO=rest:http://$${USER_VAL}:$${PASS_VAL}@$${HOST_HINT}:$${PORT_VAL}/$${USER_VAL}"
+
+up-backup-server: ## Start standalone append-only restic backup server on this PC/NAS (auto-initializes)
+	@if [ ! -f stacks/backup/.env ] || [ ! -f stacks/backup/htpasswd ]; then $(MAKE) backup-server-init; fi
+	@$(BACKUP_COMPOSE) up -d --remove-orphans
+	@$(BACKUP_COMPOSE) ps
+
+down-backup-server: ## Stop standalone restic backup server while preserving stored repositories
+	@$(BACKUP_COMPOSE) down
+
+backup-server-logs: ## Show recent standalone restic backup server logs
+	@$(BACKUP_COMPOSE) logs --tail=100 restic-server
+
+backup-server-prune: ## Apply retention policy and prune old snapshots locally on the backup server
+	@test -f stacks/backup/.env || { echo "ERROR: stacks/backup/.env missing. Run 'make backup-server-init'."; exit 1; }
+	@USER_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_USER))"; USER_VAL="$${USER_VAL:-vps}"; \
+	RESTIC_VER="$$($(call BACKUP_ENV_GET,RESTIC_VERSION))"; RESTIC_VER="$${RESTIC_VER:-0.20.0}"; \
+	DATA_DIR="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_DATA_DIR))"; DATA_DIR="$${DATA_DIR:-../../backups-repo}"; \
+	DATA_PATH="$$(cd stacks/backup && realpath -m "$$DATA_DIR")"; \
+	D="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_DAILY))"; D="$${D:-7}"; \
+	W="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_WEEKLY))"; W="$${W:-4}"; \
+	M="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_MONTHLY))"; M="$${M:-6}"; \
+	test -d "$$DATA_PATH/$$USER_VAL" || { echo "ERROR: Repo directory not found: $$DATA_PATH/$$USER_VAL"; exit 1; }; \
+	read -r -s -p "Enter VPS BACKUP_RESTIC_PASSWORD to prune $$DATA_PATH/$$USER_VAL: " RESTIC_PASSWORD; echo ""; \
+	export RESTIC_PASSWORD; \
+	docker run --rm -u "$$(id -u):$$(id -g)" -e RESTIC_PASSWORD -e RESTIC_CACHE_DIR=/tmp/restic-cache -v "$$DATA_PATH/$$USER_VAL:/repo" \
+	  "restic/restic:$${RESTIC_VER}" -r /repo forget --keep-daily "$$D" --keep-weekly "$$W" --keep-monthly "$$M" --prune
 
 ### Database & Valkey
 
@@ -442,7 +523,7 @@ vault-lock: ## Disable Vaultwarden signups for normal operation
 	@echo "Vaultwarden signups DISABLED."
 
 audit: ## Quick security and health audit of the VPS deployment
-	@echo "=== File Permissions ===" && stat -c '%a %n' .env stacks/mailserver/mailserver.env stacks/traefik/dynamic/backup-auth.yml data/traefik/acme/acme.json 2>/dev/null || true
+	@echo "=== File Permissions ===" && stat -c '%a %n' .env stacks/mailserver/mailserver.env data/traefik/acme/acme.json 2>/dev/null || true
 	@echo "=== Vaultwarden Signups ===" && grep '^VAULT_SIGNUPS_ALLOWED=' .env || true
 	@echo "=== Listening Host Ports ===" && ss -tlnp 2>/dev/null | head -n 30 || true
 	@echo "=== Container Health ===" && $(MAKE) --no-print-directory health
