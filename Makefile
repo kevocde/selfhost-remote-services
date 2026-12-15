@@ -21,8 +21,10 @@ test -n "$$RESTIC_REPOSITORY" && [ "$$RESTIC_REPOSITORY" != "FILL_ME" ] || { ech
 test -n "$$RESTIC_PASSWORD" && [ "$$RESTIC_PASSWORD" != "CHANGE_ME" ] || { echo "ERROR: Set BACKUP_RESTIC_PASSWORD in .env"; exit 1; }; \
 export RESTIC_REPOSITORY RESTIC_PASSWORD; \
 RESTIC_DOCKER_ARGS=(--rm --network host -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -v "$${PROJ}_restic_cache:/root/.cache/restic"); \
+if [ -t 1 ]; then RESTIC_DOCKER_ARGS+=(-t -e RESTIC_PROGRESS_FPS=1); fi; \
 if [ -n "$$AWS_ACCESS_KEY_ID" ]; then export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; RESTIC_DOCKER_ARGS+=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY); fi; \
 RESTIC_EXTRA_OPTS=(); \
+if [ ! -t 1 ]; then RESTIC_EXTRA_OPTS+=(--verbose=1); fi; \
 if [ -n "$$SFTP_KEY" ]; then test -f "$$SFTP_KEY" || { echo "ERROR: BACKUP_SFTP_KEY_FILE not found: $$SFTP_KEY"; exit 1; }; RESTIC_DOCKER_ARGS+=(-v "$$SFTP_KEY:/root/.ssh/id_backup:ro"); RESTIC_EXTRA_OPTS+=(-o 'sftp.args=-i /root/.ssh/id_backup -o StrictHostKeyChecking=accept-new'); fi
 endef
 
