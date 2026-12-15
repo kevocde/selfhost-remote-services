@@ -3,8 +3,10 @@ SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
 COMPOSE := docker compose
+BACKUP_COMPOSE := docker compose -f stacks/backup/compose.yml --env-file stacks/backup/.env
 DEFAULT_PROJECT := $(shell basename "$(CURDIR)" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
 ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' .env
+BACKUP_ENV_GET = awk -F= -v k='$(1)' '$$1==k {sub(/^[^=]*=/,""); print; exit}' stacks/backup/.env
 
 define RESTIC_SETUP
 RESTIC_VER="$$($(call ENV_GET,RESTIC_VERSION))"; RESTIC_VER="$${RESTIC_VER:-0.20.0}"; \
@@ -27,6 +29,7 @@ endef
 .PHONY: help init init-force validate gen-secret \
         up up-svc down restart restart-svc pull update ps health logs logs-svc stats prune \
         backup-init backup backup-list backup-verify backup-stats backup-restore backup-install-timer restore-db restore-immich-db \
+        backup-server-init up-backup-server down-backup-server backup-server-logs backup-server-prune \
         db-shell db-list valkey-cli valkey-info \
         mail-add mail-del mail-list mail-alias mail-dkim mail-logs \
         garage-init garage-status garage-site-create garage-buckets garage-keys \
@@ -255,6 +258,76 @@ restore-immich-db: ## Restore an Immich PostgreSQL dump into immich-postgres (FI
 	  sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" "$(FILE)" \
 	    | $(COMPOSE) exec -T immich-postgres psql --dbname="$$IMMICH_DB" --username="$$IMMICH_DB_USER" --single-transaction --set ON_ERROR_STOP=on; \
 	fi
+
+### Optional Backup Server (PC / NAS)
+
+backup-server-init: ## Initialize standalone restic-server config, htpasswd and data dir on backup host
+	@if [ ! -f stacks/backup/.env ]; then \
+	  HOST_UID="$$(id -u)"; HOST_GID="$$(id -g)"; \
+	  TS_IP="$$(command -v tailscale >/dev/null 2>&1 && tailscale ip -4 2>/dev/null | head -n1 || true)"; \
+	  BIND_IP="$${TS_IP:-0.0.0.0}"; \
+	  (umask 077; awk -v u="$$HOST_UID" -v g="$$HOST_GID" -v b="$$BIND_IP" 'BEGIN{srand()} { \
+	    line=$$0; \
+	    if (line ~ /^PUID=/) { line="PUID=" u; } \
+	    else if (line ~ /^PGID=/) { line="PGID=" g; } \
+	    else if (line ~ /^BACKUP_SERVER_BIND=/) { line="BACKUP_SERVER_BIND=" b; } \
+	    else if (line ~ /=CHANGE_ME$$/) { \
+	      "openssl rand -hex 24" | getline s; close("openssl rand -hex 24"); \
+	      sub(/CHANGE_ME/, s, line); \
+	    } \
+	    print line; \
+	  }' stacks/backup/.env-example > stacks/backup/.env); \
+	  echo "Created stacks/backup/.env (0600, PUID=$$HOST_UID PGID=$$HOST_GID, BIND=$$BIND_IP)."; \
+	  [ "$$BIND_IP" != "0.0.0.0" ] || echo "WARN: Tailscale IP not auto-detected; restrict BACKUP_SERVER_BIND in stacks/backup/.env to your Tailscale/LAN IP."; \
+	else \
+	  echo "stacks/backup/.env already exists."; \
+	fi
+	@USER_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_USER))"; USER_VAL="$${USER_VAL:-vps}"; \
+	PASS_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_PASS))"; \
+	BIND_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_BIND))"; \
+	PORT_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_PORT))"; PORT_VAL="$${PORT_VAL:-8000}"; \
+	RS_VER="$$($(call BACKUP_ENV_GET,REST_SERVER_VERSION))"; RS_VER="$${RS_VER:-0.15.0}"; \
+	DATA_DIR="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_DATA_DIR))"; DATA_DIR="$${DATA_DIR:-../../backups-repo}"; \
+	DATA_PATH="$$(cd stacks/backup && realpath -m "$$DATA_DIR")"; \
+	mkdir -p "$$DATA_PATH"; \
+	if [ ! -f stacks/backup/htpasswd ]; then \
+	  if command -v htpasswd >/dev/null 2>&1; then \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | htpasswd -niB "$$USER_VAL")"; \
+	  else \
+	    ENTRY="$$(printf '%s\n' "$$PASS_VAL" | docker run --rm -i "restic/rest-server:$${RS_VER}" htpasswd -niB "$$USER_VAL")"; \
+	  fi; \
+	  (umask 077; printf '%s\n' "$$ENTRY" > stacks/backup/htpasswd); \
+	  echo "Created stacks/backup/htpasswd (0600, bcrypt)."; \
+	fi; \
+	HOST_HINT="$$BIND_VAL"; [ "$$HOST_HINT" != "0.0.0.0" ] || HOST_HINT="<BACKUP_SERVER_TAILSCALE_OR_LAN_IP>"; \
+	echo "Data directory: $$DATA_PATH"; \
+	echo "Set this on your VPS .env: BACKUP_RESTIC_REPO=rest:http://$${USER_VAL}:$${PASS_VAL}@$${HOST_HINT}:$${PORT_VAL}/$${USER_VAL}"
+
+up-backup-server: ## Start standalone append-only restic backup server on this PC/NAS (auto-initializes)
+	@if [ ! -f stacks/backup/.env ] || [ ! -f stacks/backup/htpasswd ]; then $(MAKE) backup-server-init; fi
+	@$(BACKUP_COMPOSE) up -d --remove-orphans
+	@$(BACKUP_COMPOSE) ps
+
+down-backup-server: ## Stop standalone restic backup server while preserving stored repositories
+	@$(BACKUP_COMPOSE) down
+
+backup-server-logs: ## Show recent standalone restic backup server logs
+	@$(BACKUP_COMPOSE) logs --tail=100 restic-server
+
+backup-server-prune: ## Apply retention policy and prune old snapshots locally on the backup server
+	@test -f stacks/backup/.env || { echo "ERROR: stacks/backup/.env missing. Run 'make backup-server-init'."; exit 1; }
+	@USER_VAL="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_USER))"; USER_VAL="$${USER_VAL:-vps}"; \
+	RESTIC_VER="$$($(call BACKUP_ENV_GET,RESTIC_VERSION))"; RESTIC_VER="$${RESTIC_VER:-0.20.0}"; \
+	DATA_DIR="$$($(call BACKUP_ENV_GET,BACKUP_SERVER_DATA_DIR))"; DATA_DIR="$${DATA_DIR:-../../backups-repo}"; \
+	DATA_PATH="$$(cd stacks/backup && realpath -m "$$DATA_DIR")"; \
+	D="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_DAILY))"; D="$${D:-7}"; \
+	W="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_WEEKLY))"; W="$${W:-4}"; \
+	M="$$($(call BACKUP_ENV_GET,BACKUP_RETENTION_MONTHLY))"; M="$${M:-6}"; \
+	test -d "$$DATA_PATH/$$USER_VAL" || { echo "ERROR: Repo directory not found: $$DATA_PATH/$$USER_VAL"; exit 1; }; \
+	read -r -s -p "Enter VPS BACKUP_RESTIC_PASSWORD to prune $$DATA_PATH/$$USER_VAL: " RESTIC_PASSWORD; echo ""; \
+	export RESTIC_PASSWORD; \
+	docker run --rm -u "$$(id -u):$$(id -g)" -e RESTIC_PASSWORD -e RESTIC_CACHE_DIR=/tmp/restic-cache -v "$$DATA_PATH/$$USER_VAL:/repo" \
+	  "restic/restic:$${RESTIC_VER}" -r /repo forget --keep-daily "$$D" --keep-weekly "$$W" --keep-monthly "$$M" --prune
 
 ### Database & Valkey
 
