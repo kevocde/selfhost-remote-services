@@ -17,20 +17,21 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS (8+ GB RAM
 | `stacks/garage` | Garage v2.6.0 (S3 API + static sites `s3_web`) | `s3.<domain>`, `sites.*`, `garage-admin.<domain>` (Tailscale only) |
 | `stacks/opencloud` | OpenCloud 9.1.1 + isolated `thumbnails` sandbox | `drive.<domain>` |
 | `stacks/immich` | Immich v3.4.2 + Machine Learning + VectorChord PostgreSQL | `photos.<domain>` |
-| `stacks/backup` | Read-only Nginx portal for `age`-encrypted archives | `backups.<domain>` (Tailscale + BasicAuth) |
+| `stacks/backup` | Optional standalone `restic/rest-server` v0.15.0 (`--append-only`) | Run on separate PC/NAS via `make up-backup-server` |
 
 ## Quick Start (Fresh VPS)
 
 1. **Install host prerequisites** and harden the host following [docs/VPS_HARDENING.md](docs/VPS_HARDENING.md):
 
    ```bash
-   sudo apt update && sudo apt install -y age apache2-utils unattended-upgrades
+   sudo apt update && sudo apt install -y unattended-upgrades
    ```
 
-2. **Generate your `age` backup key pair on your local server** (keep the private key off the VPS):
+2. **Start the optional backup server on a separate PC / NAS** (or prepare an SFTP/S3/B2/R2 target; see [docs/BACKUPS_AND_RESTORE.md](docs/BACKUPS_AND_RESTORE.md)):
 
    ```bash
-   age-keygen -o vps-backup-age.key && chmod 600 vps-backup-age.key
+   # On your backup PC / NAS (over Tailscale):
+   make up-backup-server
    ```
 
 3. **Bootstrap secrets and config files** on the VPS:
@@ -40,7 +41,7 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS (8+ GB RAM
    ```
 
    Edit the generated gitignored files:
-   - `.env` — set `BASE_DOMAIN`, `SSL_EMAIL`, `CF_DNS_API_TOKEN` (Cloudflare API token with `Zone → DNS → Edit` for your domain), `TIMEZONE`, `SMTP_PASS`, `GARAGE_STATIC_HOST_RULE`, and `BACKUP_AGE_PUBLIC_KEY` (`age1...`).
+   - `.env` — set `BASE_DOMAIN`, `SSL_EMAIL`, `CF_DNS_API_TOKEN` (Cloudflare API token with `Zone → DNS → Edit` for your domain), `TIMEZONE`, `SMTP_PASS`, `GARAGE_STATIC_HOST_RULE`, and `BACKUP_RESTIC_REPO` (printed by `make up-backup-server`).
    - `stacks/mailserver/mailserver.env` — set `SSL_DOMAIN=<BASE_DOMAIN>` and `POSTMASTER_ADDRESS`.
    - `stacks/garage/garage.toml` — replace `example.com` in both `root_domain` entries.
 
@@ -58,7 +59,7 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS (8+ GB RAM
 
    ```bash
    make vault-unlock
-   # Register at https://vault.<BASE_DOMAIN>, enable 2FA, save vps-backup-age.key
+   # Register at https://vault.<BASE_DOMAIN>, enable 2FA, save BACKUP_RESTIC_PASSWORD
    make vault-lock
    ```
 
@@ -71,9 +72,10 @@ Modular, hardened Docker Compose infrastructure for a self-hosted VPS (8+ GB RAM
    make garage-init CAPACITY=20G
    ```
 
-7. **Enable daily encrypted backups & local Tailscale pull**:
+7. **Initialize and schedule zero-retention off-site backups**:
 
    ```bash
+   make backup-init
    make backup && make backup-verify
    sudo make backup-install-timer
    make audit
@@ -87,5 +89,5 @@ Run `make help` to see all operational commands.
 - [Private File Cloud with OpenCloud](docs/OPENCLOUD_CLOUD.md)
 - [Private Photos & Videos with Immich](docs/IMMICH_PHOTOS.md)
 - [Static Websites & S3 with Garage](docs/STATIC_SITES_GARAGE.md)
-- [Encrypted Backups & Pull-Based Local Sync](docs/BACKUPS_AND_RESTORE.md)
+- [Off-Site Incremental Backups with Restic](docs/BACKUPS_AND_RESTORE.md)
 - [Mailserver DNS & Setup](stacks/mailserver/README.md)

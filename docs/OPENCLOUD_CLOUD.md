@@ -62,20 +62,17 @@ make cloud-reset-pass USER=admin # Interactive password reset
 
 ### Backup & Restore
 
-`make backup` archives `opencloud_config` (`opencloud.yaml` JWT/transfer secrets) inside `latest-critical.tar.gz.age` and `opencloud_data` (IDM user directory + DecomposedFS blobs) inside `latest-blobs.tar.gz.age`.
+`make backup` streams `opencloud_config` (`opencloud.yaml` JWT/transfer secrets) under `/backup/critical/opencloud_config.tar.gz` and `opencloud_data` (IDM user directory + DecomposedFS blobs) under `/backup/data/opencloud_data` directly to the remote `restic` repository.
 
 To restore both volumes consistently, stop OpenCloud first:
 
 ```bash
 docker compose stop opencloud opencloud-thumbnails
-make backup-decrypt FILE=backups/latest-critical.tar.gz.age KEY=/path/to/vps-backup-age.key
-make backup-decrypt FILE=backups/latest-blobs.tar.gz.age KEY=/path/to/vps-backup-age.key
-mkdir -p restore-tmp/critical restore-tmp/blobs
-tar -xzf restore-tmp/latest-critical.tar.gz -C restore-tmp/critical
-tar -xzf restore-tmp/latest-blobs.tar.gz -C restore-tmp/blobs
-docker run --rm -v <project>_opencloud_config:/cfg -v "$(pwd)/restore-tmp/critical:/in:ro" alpine:3.21 \
+make backup-restore SUBPATH=/backup/critical/opencloud_config.tar.gz
+make backup-restore SUBPATH=/backup/data/opencloud_data
+docker run --rm -v <project>_opencloud_config:/cfg -v "$(pwd)/restore-tmp:/in:ro" alpine:3.21 \
   sh -ec 'rm -rf /cfg/* && tar -xzf /in/opencloud_config.tar.gz -C /cfg && chown -R 1000:1000 /cfg'
-docker run --rm -v <project>_opencloud_data:/data -v "$(pwd)/restore-tmp/blobs/opencloud_data:/in:ro" alpine:3.21 \
-  sh -ec 'rm -rf /data/* && cp -a /in/. /data/ && chown -R 1000:1000 /data'
+docker run --rm -v <project>_opencloud_data:/data -v "$(pwd)/restore-tmp:/in:ro" alpine:3.21 \
+  sh -ec 'rm -rf /data/* && find /in -mindepth 1 -maxdepth 1 ! -name opencloud_config.tar.gz -exec cp -a {} /data/ \; && chown -R 1000:1000 /data'
 docker compose start opencloud-thumbnails opencloud
 ```

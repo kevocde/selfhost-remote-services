@@ -7,14 +7,13 @@ Apply these host-level controls on the fresh VPS alongside the Docker stack.
 Install host tools required by the `Makefile`:
 
 ```bash
-sudo apt update && sudo apt install -y age apache2-utils unattended-upgrades
+sudo apt update && sudo apt install -y unattended-upgrades
 ```
 
 Point private admin DNS records to your VPS **Tailscale IP (`100.x.y.z`)** (via Tailscale Split DNS or direct A records):
 
 - `traefik.<BASE_DOMAIN>` -> `100.x.y.z`
 - `garage-admin.<BASE_DOMAIN>` -> `100.x.y.z`
-- `backups.<BASE_DOMAIN>` -> `100.x.y.z`
 
 > Note: Traefik uses **Cloudflare DNS-01** (`CF_DNS_API_TOKEN`, scoped to `Zone → DNS → Edit` for your domain only) to issue wildcard certificates (`*.<BASE_DOMAIN>` and `*.sites.<BASE_DOMAIN>`), giving valid Let's Encrypt HTTPS on private Tailscale Split-DNS endpoints without leaking hostnames to Certificate Transparency. Narrow `tailscale-only` `sourceRange` in `stacks/traefik/dynamic/middlewares.yml` to your explicit Tailscale admin IPs.
 

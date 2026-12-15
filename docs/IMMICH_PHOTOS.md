@@ -44,7 +44,7 @@ make immich-test
 1. Immediately open `https://photos.<BASE_DOMAIN>` and create the initial administrator account (store credentials in Vaultwarden).
 2. **Optional SMTP notifications:** Because `immich-server` is attached to `mail_net`, you can enable email notifications under *Administration → Settings → Notifications → SMTP* using host `mail.<BASE_DOMAIN>`, port `587`, STARTTLS (TLS/SSL unchecked), username `${SMTP_USER}`, and password `${SMTP_PASS}`.
 3. **Mobile & CLI clients:** Install the official Immich app (iOS/Android) and point it to `https://photos.<BASE_DOMAIN>`. For bulk imports from a workstation, use the official `immich` CLI with an API key created under *Account Settings → API Keys*.
-4. **Storage note:** Immich creates its own internal SQL dumps in `/data/backups` by default. `make backup` excludes `/data/backups`, `/data/thumbs`, and `/data/encoded-video` from `latest-blobs.tar.gz.age` to avoid duplicating the database dump already stored in `latest-critical.tar.gz.age`.
+4. **Storage note:** Immich creates its own internal SQL dumps in `/data/backups` by default. `make backup` excludes `/data/backups`, `/data/thumbs`, and `/data/encoded-video` from the `restic` snapshot to avoid duplicating the database dump already stored under `/backup/critical/db/immich.sql`.
 
 ## 4. Operations, Testing & Resource Tuning
 
@@ -78,26 +78,23 @@ In *Administration → Settings → Job Settings*, keep job concurrency at `1` w
 
 ## 5. Backup & Disaster Recovery
 
-`make backup` archives `db/immich.sql` (`pg_dump --clean --if-exists`) inside `latest-critical.tar.gz.age` and `immich_data` (`library/`, `upload/`, `profile/`) inside `latest-blobs.tar.gz.age`.
+`make backup` streams `db/immich.sql` (`pg_dump --clean --if-exists`) under `/backup/critical/db/immich.sql` and `immich_data` (`library/`, `upload/`, `profile/`) under `/backup/data/immich_data` directly to the remote `restic` repository (zero bytes retained on the VPS).
 
 To perform a full disaster recovery on a clean host or reset volumes:
 
 ```bash
 docker compose stop immich-server immich-machine-learning immich-postgres
-make backup-decrypt FILE=backups/latest-critical.tar.gz.age KEY=/path/to/vps-backup-age.key
-make backup-decrypt FILE=backups/latest-blobs.tar.gz.age KEY=/path/to/vps-backup-age.key
-mkdir -p restore-tmp/critical restore-tmp/blobs
-tar -xzf restore-tmp/latest-critical.tar.gz -C restore-tmp/critical
-tar -xzf restore-tmp/latest-blobs.tar.gz -C restore-tmp/blobs
+make backup-restore SUBPATH=/backup/critical/db/immich.sql
+make backup-restore SUBPATH=/backup/data/immich_data
 
 # 1. Reset immich_postgres_data if an initialized DB already exists, then start only immich-postgres
 docker volume rm <project>_immich_postgres_data || true
 docker compose up -d immich-postgres
-make restore-immich-db FILE=restore-tmp/critical/db/immich.sql
+make restore-immich-db FILE=restore-tmp/immich.sql
 
 # 2. Restore media and recreate excluded directories with required .immich markers
-docker run --rm -v <project>_immich_data:/data -v "$(pwd)/restore-tmp/blobs/immich_data:/in:ro" alpine:3.21 \
-  sh -ec 'rm -rf /data/* && cp -a /in/. /data/ && mkdir -p /data/thumbs /data/encoded-video /data/backups && touch /data/thumbs/.immich /data/encoded-video/.immich /data/backups/.immich'
+docker run --rm -v <project>_immich_data:/data -v "$(pwd)/restore-tmp:/in:ro" alpine:3.21 \
+  sh -ec 'rm -rf /data/* && cp -a /in/library /in/upload /in/profile /data/ 2>/dev/null || true; mkdir -p /data/thumbs /data/encoded-video /data/backups && touch /data/thumbs/.immich /data/encoded-video/.immich /data/backups/.immich'
 
 # 3. Start remaining Immich services and regenerate thumbnails/videos in Admin -> Job Queues
 docker compose up -d immich-machine-learning immich-server
